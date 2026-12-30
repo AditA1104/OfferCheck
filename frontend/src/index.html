@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>OfferCheck · Investigation workspace</title>
+<link rel="stylesheet" href="/dashboard.css">
+<script type="module" src="/dashboard.js"></script>
+</head>
+<body>
+<header><div class="wrap bar">
+  <div class="brand"><svg viewBox="0 0 34 36" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="3" d="M16 33C6 27 3 23 3 15V7l14-5 14 5v8c0 8-5 14-12 18M10 16l5 5 10-11"/></svg>OfferCheck</div>
+  <span class="workspace">Investigation workspace</span>
+  <span id="connection" role="status">Connecting</span>
+  <button id="theme" aria-label="Toggle dark theme" aria-pressed="false"><i data-icon="moon"></i></button>
+  <button id="help"><i data-icon="help"></i>Guide</button>
+</div></header>
+<main class="wrap">
+  <div class="intro">
+    <svg class="print" aria-hidden="true" viewBox="0 0 360 150">
+      <defs><pattern id="grid" width="15" height="15" patternUnits="userSpaceOnUse"><path d="M15 0H0V15" fill="none" stroke="currentColor" opacity=".2"/></pattern></defs>
+      <rect width="360" height="150" fill="url(#grid)"/>
+      <g id="ridges" transform="translate(181 75) rotate(26)" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"></g>
+      <path d="M103 36V18h18m112 0h18v18m0 76v18h-18m-112 0h-18v-18M55 75h244" fill="none" stroke="currentColor"/>
+      <circle cx="142" cy="75" r="3" fill="currentColor"/><circle cx="213" cy="75" r="3" fill="currentColor"/>
+    </svg>
+    <div class="eyebrow" id="eyebrow">Recruitment forensics</div>
+    <h1 id="title" tabindex="-1">Investigate an offer</h1>
+    <p id="subtitle">Check the sender, employer and vacancy before you trust a job offer.</p>
+    <div id="modes" role="group" aria-label="Investigation mode">
+      <button id="demo" aria-pressed="true"><i data-icon="flask"></i>Demo</button>
+      <button id="live" aria-pressed="false"><i data-icon="pulse"></i>Live</button>
+    </div>
+    <div id="actions" hidden><button id="edit">Edit details</button><button id="reset">New case</button></div>
+  </div>
+  <p id="error" role="alert" hidden></p>
+  <form id="details" autocomplete="off">
+    <div id="entry">
+      <section class="panel source">
+        <div class="row"><h2><em>01</em>Source material</h2><button type="button" id="sample"><i data-icon="wand"></i>Load sample</button></div>
+        <div id="tabs" role="group" aria-label="Input method">
+          <button type="button" id="paste" aria-pressed="true"><i data-icon="mail"></i>Paste email</button>
+          <button type="button" id="image" aria-pressed="false"><i data-icon="image"></i>Screenshot</button>
+          <button type="button" id="manual" aria-pressed="false"><i data-icon="pen"></i>Manual</button>
+        </div>
+        <div id="drop">
+          <div id="editor">
+            <textarea id="message" aria-label="Recruitment email or offer text" maxlength="8000" placeholder="Paste the full recruitment email here…&#10;&#10;Include the From and Subject lines if available." spellcheck="false" autocorrect="off"></textarea>
+            <div class="row meta"><span id="parseStatus" role="status">Awaiting input</span><span id="length">0 / 8,000</span></div>
+          </div>
+          <div id="upload" hidden>
+            <i data-icon="image"></i><h3>Drop or paste a screenshot</h3>
+            <p id="ocrNote">Local macOS Vision · PNG or JPEG · 5 MiB max</p>
+            <button type="button" id="browse">Choose image</button>
+            <input id="file" type="file" accept="image/png,image/jpeg" hidden>
+          </div>
+          <div id="manualNote" hidden><h3>Enter the details you have</h3>
+            <p>Fill in the employer and any known information in the review panel. Manual mode excludes pasted text from the investigation.</p></div>
+        </div>
+        <div id="annotation" hidden><h3>Flagged language</h3><div class="paper" id="preview"></div></div>
+        <p id="analysisNote" role="status"></p>
+        <div class="privacy"><i data-icon="lock"></i><div><strong>Processed on this device</strong><p>Emails and screenshots never go to external providers.</p></div></div>
+      </section>
+      <section class="panel review">
+        <div class="row"><h2><em>02</em>Review details</h2><button type="button" id="clear">Clear all</button></div>
+        <p id="reviewNote">Details fill in as you paste. Check and correct them here.</p>
+        <fieldset id="fields">
+          <label>Employer <b>*</b><span><i data-icon="building"></i><input id="company" list="companies" required maxlength="100" placeholder="Company name"></span></label>
+          <label>Job title<span><i data-icon="case"></i><input id="role" list="roles" maxlength="120" placeholder="Position offered"></span></label>
+          <label>Sender domain<span><i data-icon="globe"></i><input id="sender" maxlength="253" placeholder="company.com" spellcheck="false" autocapitalize="none"></span></label>
+          <label>Job reference<span><i data-icon="hash"></i><input id="ref" maxlength="31" pattern="[A-Za-z0-9][A-Za-z0-9\-]{2,30}" placeholder="Job ID"></span></label>
+          <label>Employment type <small>Local only</small><span><i data-icon="case"></i><input id="employment" maxlength="60" placeholder="Full-time, contract…"></span></label>
+          <label>Location <small>Local only</small><span><i data-icon="pin"></i><input id="location" maxlength="100" placeholder="City, region or remote"></span></label>
+          <label class="wide archive"><input type="checkbox" id="archive">Older email · skip current vacancy searches</label>
+        </fieldset>
+        <button class="primary" id="start" disabled><i data-icon="scan"></i><span id="cta">Run investigation</span><i data-icon="arrow"></i></button>
+        <p id="modeNote">Demo uses synthetic provider evidence.</p>
+      </section>
+    </div>
+  </form>
+  <div id="results" hidden>
+    <div class="report">
+      <section class="panel" id="summary" hidden aria-label="Risk assessment"></section>
+      <section class="panel" id="comparison" hidden><h2>Evidence inspector</h2><p>Expand a finding to inspect its source and limitations.</p><div id="rows"></div></section>
+      <section class="panel" id="original" hidden><h2>Original message</h2><p id="originNote"></p><div class="paper" id="marked"></div><div id="suggestions"></div></section>
+    </div>
+    <aside class="panel" id="activity">
+      <div class="row"><h2><i data-icon="pulse"></i>Investigation trace</h2><span id="timer">00:00</span></div>
+      <h3 id="phase" role="status"></h3><p id="phaseNote"></p>
+      <ol id="steps"></ol>
+      <details id="log" hidden><summary>Full event log</summary><ol id="events"></ol></details>
+    </aside>
+  </div>
+  <footer><span>OfferCheck / Investigate before you trust.</span><span>No offer is guaranteed safe.</span></footer>
+</main>
+<dialog id="guide">
+  <div class="row"><h2>How to investigate</h2><button id="close">Close</button></div>
+  <p>Paste the entire email with its sender line, or upload a clear, upright screenshot. Extraction uses local English-language rules. A blank field means you need to supply or verify it.</p>
+  <p>Demo uses Microsoft fixtures. Live checks require a server started with --live-free-credits and explicit approval of public search terms. Only one live run is available per server session.</p>
+  <p>A registry entry cannot authenticate a recruiter. Missing checks add no risk points. Review sources independently before responding.</p>
+</dialog>
+<dialog id="consent">
+  <h2>Confirm public search terms</h2>
+  <p>Only approve public company and job information. Cancel if any field contains private details.</p>
+  <dl id="terms"></dl>
+  <p>Produck may also receive a discovered company domain and an approved official vacancy URL. The message, image, sender, reference and location stay local.</p>
+  <p>One live investigation uses up to five provider executions. Confirm free credits are available without paid overages.</p>
+  <div class="row"><button id="cancel">Cancel</button><button id="approve" class="primary">Approve and run</button></div>
+</dialog>
+</body></html>
