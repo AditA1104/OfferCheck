@@ -1,4 +1,4 @@
-"""Local demo server with Uvicorn's built-in Python file reloader."""
+"""Local-only server with Uvicorn's built-in Python file reloader."""
 from pathlib import Path
 import sys
 
@@ -14,11 +14,11 @@ def demo_app():
 
 def main():
     if len(sys.argv) != 1:
-        sys.exit("Development mode is demo-only and accepts no flags.")
+        sys.exit("Development mode is local-only and accepts no flags.")
     # Isolated Python omits the script directory. Add only the backend for
     # Uvicorn's import-by-name worker, including after a reload.
     sys.path.insert(0, str(BACKEND))
-    print("OfferCheck demo: http://127.0.0.1:8000/  (Ctrl+C to stop)", flush=True)
+    print("OfferCheck local-only: http://127.0.0.1:8000/  (Ctrl+C to stop)", flush=True)
     uvicorn.run("dev:demo_app", factory=True, host="127.0.0.1", port=8000,
                 reload=True, reload_dirs=[str(BACKEND)], workers=1,
                 access_log=False, proxy_headers=False, log_level="critical")

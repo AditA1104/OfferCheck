@@ -40,7 +40,7 @@ class Reasoning(unittest.IsolatedAsyncioTestCase):
         text = "Never pay a fee. Pay a registration fee. Pay a registration fee."
         items = list(indicators(text))
         self.assertEqual(len(items), 1)
-        self.assertEqual(items[0]["points"], 35)
+        self.assertEqual(items[0]["points"], 40)
         self.assertEqual(text[slice(*items[0]["span"])], "Pay a registration fee")
 
     async def test_personal_account_and_multiple_signals(self):
@@ -62,7 +62,8 @@ class Reasoning(unittest.IsolatedAsyncioTestCase):
                 "Microsoft","Software Engineer","microsoft.com",text)
             self.assertIn("vacancy",result["unresolved"])
             self.assertEqual(result["heuristic_points"], 0)
-            self.assertFalse(any(e["provider"] in ("exa","firecrawl") for e in events))
+            self.assertFalse(any(e["provider"] == "firecrawl" for e in events))
+            self.assertIn("official website", result["providers"]["exa"])
             check = next(i for i in result["evidence"] if i["check"]=="vacancy")
             self.assertEqual(text[slice(*check["span"])],date)
 
@@ -97,9 +98,9 @@ class Reasoning(unittest.IsolatedAsyncioTestCase):
 
     async def test_archived_without_header(self):
         status, _, body = await request("/investigate",dict(company="Microsoft",
-            title="Software Engineer", historical=True))
+            title="Software Engineer", historical=True, mode="synthetic"))
         self.assertEqual(status,200)
-        self.assertNotIn('"provider": "exa"',body)
+        self.assertIn("official website",body)
         self.assertIn("Current vacancies cannot verify",body)
 
     def test_split_ocr_fields_keep_offsets(self):
@@ -122,7 +123,8 @@ class Reasoning(unittest.IsolatedAsyncioTestCase):
         extracted = json.loads(body)
         self.assertEqual(extracted["engine"], "on-device")
         self.assertEqual(extracted["fields"], {"company":"Cedar Works"})
-        self.assertEqual(len(extracted["spans"]), 2)
+        self.assertEqual(len(extracted["spans"]), 1)
+        self.assertNotIn("Move to another channel",str(extracted["spans"]))
         result = await Investigation(Demo(),lambda e:None).run("Cedar Works","",message=text)
         self.assertEqual(result["heuristic_points"],10)
         self.assertNotIn("back office",json.dumps(result))

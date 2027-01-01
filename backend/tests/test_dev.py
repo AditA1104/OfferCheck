@@ -39,8 +39,9 @@ class DevelopmentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200)
         self.assertFalse(json.loads(health)["live_available"])
         self.assertEqual((await request("/investigate", dict(SAMPLE, mode="live"), app=app))[0], 403)
-        _, _, body = await request("/investigate", SAMPLE, app=app)
-        self.assertEqual(json.loads(body.strip().splitlines()[-1][6:])["mode"], "synthetic")
+        self.assertEqual((await request("/investigate", SAMPLE, app=app))[0], 403)
+        _, _, body = await request("/investigate", dict(SAMPLE, mode="local"), app=app)
+        self.assertEqual(json.loads(body.strip().splitlines()[-1][6:])["mode"], "local")
 
         with tempfile.TemporaryDirectory(dir=dev.BACKEND) as tmp:
             config.reload_dirs = [Path(tmp)]

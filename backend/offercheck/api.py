@@ -1,7 +1,7 @@
 """Local single-user API. Stream via fetch POST, never put claims in URLs."""
 import asyncio
 import json
-import sys
+import sqlite3
 from pathlib import Path
 from typing import Literal
 
@@ -10,41 +10,38 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from .assessment import EMPLOYERS, ROLES, domain_ascii, public_fields
+from .assessment import EMPLOYERS, ROLES
+from .case import ReviewedCase
+from .assessment import research_fields
 from . import ingestion, context
-from .providers import Demo, Live
+from .providers import Demo, Live, Local
+from .usage import Denied, Ledger, Limits, storage, ledger_error
 from .workflow import Investigation
+from .scenarios import SAMPLES
 
 HOST = "127.0.0.1:8000"
 
 
 class Offer(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    company: str = Field(min_length=1, max_length=100)
-    title: str = Field(max_length=120)
+    company: str = Field(max_length=100)
+    title: str = ""
     confirmed: dict[str, str] | None = None
-    domain: str = Field(default="", max_length=253)
-    reference: str = Field(default="", pattern=r"^(?:[A-Za-z0-9][A-Za-z0-9-]{2,30})?$")
+    domain: str = ""
+    reference: str = ""
     message: str = Field(default="", max_length=8000)
     historical: bool = False
-    mode: Literal["synthetic", "live"] = "synthetic"
+    suggestions: list[dict[str, str]] = Field(default_factory=list, max_length=11)
+    mode: Literal["synthetic", "live", "local"] = "local"
+    request_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
     @field_validator("company","title","reference","domain", mode="before")
     @classmethod
     def trim(cls, value):
         return value.strip() if isinstance(value, str) else value
 
-    @field_validator("domain")
-    @classmethod
-    def valid_domain(cls, value):
-        if not value:
-            return ""
-        try:
-            result = domain_ascii(value)
-            result.encode("ascii").decode("idna")
-            return result
-        except UnicodeError:
-            raise ValueError("Invalid domain") from None
+    def reviewed(self):
+        return ReviewedCase.read(self.company,self.title,self.domain,self.reference,self.message)
 
 
 class InputText(BaseModel):
@@ -58,26 +55,36 @@ def error(code):
 
 class Boundary:
     """Enforce a small body before parsing, including chunked uploads."""
-    def __init__(self, app):
+    def __init__(self, app, hosted_host=None):
         self.app = app
+        self.hosted_host = hosted_host
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         request = Request(scope, receive)
         headers = request.headers
-        if (headers.getlist("host") != [HOST] or scope["query_string"] or
-                headers.getlist("origin") not in ([], ["http://" + HOST])):
+        host=self.hosted_host or HOST
+        origins=headers.getlist("origin")
+        expected=("https://" if self.hosted_host else "http://")+host
+        health=self.hosted_host and scope["method"]=="GET" and scope["path"]=="/health"
+        if self.hosted_host and scope["path"] in ("/ocr","/pdf","/preview"):
+            return await error(404)(scope,receive,send)
+        if ((not health and headers.getlist("host") != [host]) or scope["query_string"] or
+                origins not in ([], [expected]) or
+                (self.hosted_host and scope["method"]=="POST" and origins!=[expected])):
             return await error(403)(scope, receive, send)
         if scope["method"] == "POST":
             image = scope["path"] == "/ocr"
-            valid_types = ("image/png", "image/jpeg") if image else ("application/json",)
+            pdf = scope["path"] == "/pdf"
+            valid_types = ("image/png", "image/jpeg") if image else (
+                ("application/pdf",) if pdf else ("application/json",))
             if (headers.getlist("content-type") not in [[t] for t in valid_types] or
                     headers.getlist("x-offercheck") != ["1"]):
                 return await error(415)(scope, receive, send)
             data = bytearray()
             async for chunk in request.stream():
-                if len(data) + len(chunk) > (ingestion.MAX_IMAGE if image else 32768):
+                if len(data) + len(chunk) > (ingestion.MAX_IMAGE if image or pdf else 32768):
                     return await error(413)(scope, receive, send)
                 data.extend(chunk)
             original = receive
@@ -93,11 +100,47 @@ class Boundary:
         await self.app(scope, receive, send)
 
 
-def create_app(live=False, contextual=False):
+class Stream(StreamingResponse):
+    """Release admission even if sending the response headers fails."""
+    async def __call__(self, scope, receive, send):
+        async def disconnected():
+            while (await receive())["type"] != "http.disconnect":
+                pass
+
+        # Watch even during a long stage with no SSE writes.
+        watcher = asyncio.create_task(disconnected())
+        sender = asyncio.create_task(self.stream_response(send))
+        try:
+            done, _ = await asyncio.wait((watcher,sender), return_when=asyncio.FIRST_COMPLETED)
+            if sender in done:
+                await sender
+        finally:
+            watcher.cancel()
+            sender.cancel()
+            await asyncio.gather(watcher, sender, return_exceptions=True)
+            try:
+                await self.body_iterator.aclose()
+            finally:
+                self.release()
+
+
+def create_app(live=False, contextual=False, *, limits=Limits(), ledger=None, fixtures=False, approve_ceiling=False, hosted_host=None):
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
-    app.add_middleware(Boundary)
-    lock = asyncio.Lock()
-    live_used = False
+    if hosted_host is not None and (not hosted_host or live or contextual or ledger is not None or fixtures):
+        raise ValueError("Hosted services support rules only")
+    app.add_middleware(Boundary,hosted_host=hosted_host)
+    if ledger is not None:
+        limits = ledger.limits
+    if live and fixtures:
+        raise ValueError("Fixtures cannot be enabled in live mode")
+    disabled_reason = "configuration"
+    if live and ledger is None:
+        try:
+            ledger = Ledger(limits, storage(), approve_ceiling=approve_ceiling)
+        except (sqlite3.Error, OSError) as exc:
+            live = False
+            disabled_reason = ledger_error(exc)
+    active = 0
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request, exc):
@@ -110,12 +153,16 @@ def create_app(live=False, contextual=False):
         path = ui / name
         if path.resolve() != path:
             return error(404)
-        return Response(path.read_bytes(), media_type=mime, headers={
+        data=path.read_bytes()
+        if hosted_host and name=="index.html":
+            from .hosted import public_page
+            data=public_page(data.decode()).encode()
+        return Response(data, media_type=mime, headers={
             "Content-Security-Policy": "default-src 'none'; style-src 'self'; script-src 'self'; "
                                        "connect-src 'self'; img-src 'self'; base-uri 'none'; "
                                        "form-action 'none'; frame-ancestors 'none'",
             "X-Content-Type-Options": "nosniff",
-            "Referrer-Policy": "no-referrer",
+            "Referrer-Policy": "same-origin" if hosted_host else "no-referrer",
             "Cache-Control": "no-store",
             "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
         })
@@ -145,15 +192,17 @@ def create_app(live=False, contextual=False):
                 rows = await asyncio.to_thread(context.model_rows, body.message)
         return JSONResponse(context.enrich(body.message, result, rows), headers=private)
 
+    @app.post("/pdf")
     @app.post("/ocr")
     async def ocr(request: Request):
-        if not ingestion.available():
+        pdf = request.url.path == "/pdf"
+        if not (ingestion.pdf_available() if pdf else ingestion.available()):
             return error(503)
         if vision_lock.locked():
             return error(429)
         async with vision_lock:
             try:
-                text = await asyncio.to_thread(ingestion.recognize, await request.body())
+                text = await asyncio.to_thread(ingestion.pdf_text if pdf else ingestion.recognize, await request.body())
             except ingestion.VisionUnavailable:
                 return error(503)
             except Exception:
@@ -163,67 +212,137 @@ def create_app(live=False, contextual=False):
     @app.post("/preview")
     async def preview(offer: Offer):
         try:
-            fields = public_fields(offer.company, offer.title)
+            case = offer.reviewed()
+            if offer.company and not case.company:
+                return error(422)
+            fields = research_fields(case.company, case.title, offer.message,
+                                     offer.historical or context.dated_message(offer.message),info=case.info)
         except ValueError:
             return error(422)
         return JSONResponse(fields, headers=private)
 
     @app.get("/health")
     async def health():
-        return JSONResponse({"ready": True, "ocr": ingestion.available(), "live_available": live and not live_used,
+        try:
+            usage = ledger.status() if live else None
+        except sqlite3.Error as exc:
+            usage = None
+            failure = ledger_error(exc)
+        remaining = usage["remaining"] if usage else 0
+        return JSONResponse({"ready": True, "hosted": bool(hosted_host), "ocr": not hosted_host and ingestion.available(), "pdf": not hosted_host and ingestion.pdf_available(),
+                             "samples": SAMPLES, "live_available": remaining > 0, "usage": usage,
+                             "execution_limit": limits.investigation,
+                             "availability": ("ready" if remaining else disabled_reason if not live else
+                                              failure if not usage else "reserved" if usage["reserved"] else "budget"),
                              "companies": [e.brand for e in EMPLOYERS], "roles": ROLES},
                             headers={"Cache-Control": "no-store"})
 
     @app.post("/investigate")
     async def investigate(offer: Offer):
-        nonlocal live_used
-        if lock.locked():
+        nonlocal active
+        permit = None
+        if active >= limits.concurrency:
             return error(429)
+        if not offer.company and not offer.message.strip():
+            return error(422)
         if offer.mode == "live":
-            if not live or live_used:
+            if not live:
                 return error(403)
             try:
-                if offer.confirmed != public_fields(offer.company, "" if offer.historical or context.dated_message(offer.message) else offer.title):
+                dated = offer.historical or context.dated_message(offer.message)
+                case = offer.reviewed()
+                expected = research_fields(case.company, case.title, offer.message, dated,
+                                           bool(offer.confirmed and "partner" in offer.confirmed),info=case.info)
+                if offer.confirmed and "year" in offer.confirmed:
+                    expected["year"] = context.archive_year(offer.message)
+                if offer.confirmed != expected:
                     return error(422)
             except ValueError:
                 return error(422)
-            live_used = True
-            gateway = Live()
+            if not offer.request_id:
+                return error(422)
+            try:
+                permit = ledger.begin(offer.request_id, expected)
+            except Denied as exc:
+                return error(exc.args[0])
+            except sqlite3.Error as exc:
+                return JSONResponse({"reason":ledger_error(exc)}, status_code=503, headers=private)
+            gateway = Live(permit)
         else:
+            if offer.mode == "synthetic" and not fixtures:
+                return error(403)
             offer.confirmed = None
-            gateway = Demo()
+            gateway = Demo() if offer.mode == "synthetic" else Local()
+
+        active += 1
+
+        def release():
+            nonlocal active
+            active -= 1
+            if permit and not permit.closed.is_set():
+                try:
+                    permit.finish()
+                except sqlite3.Error:
+                    pass  # Outstanding holds remain unavailable on storage failure.
 
         async def stream():
-            async with lock:
-                queue = asyncio.Queue()
+            queue = asyncio.Queue()
 
-                async def produce():
-                    try:
-                        agent = Investigation(gateway, queue.put_nowait)
-                        result = await agent.run(**offer.model_dump(exclude={"mode"}))
-                        queue.put_nowait({"stage": "report", **result})
-                    except Exception:
-                        queue.put_nowait({"stage": "failed", "mode": gateway.mode})
-                    finally:
-                        queue.put_nowait(None)
-
-                task = asyncio.create_task(produce())
+            async def produce():
                 try:
-                    while (event := await queue.get()) is not None:
-                        yield "data: " + json.dumps(event) + "\n\n"
+                    agent = Investigation(gateway, queue.put_nowait, seconds=limits.seconds, budget=permit.budget if permit else limits.investigation)
+                    result = await agent.run(**offer.model_dump(exclude={"mode", "request_id"}))
+                    if hosted_host:
+                        result["hosted"]=True
+                        result["summary"]=result["summary"].replace("Local analysis only.","Hosted rules analysis.")
+                        result["providers"]={p:"Offline in the hosted edition." for p in result["providers"]}
+                    if permit:
+                        try:
+                            result["usage"] = permit.finish()
+                        except sqlite3.Error as exc:
+                            result["accounting_error"] = ledger_error(exc)
+                        result["local_only"] = not agent.completed
+                    else:
+                        result["local_only"] = gateway.mode == "local"
+                    queue.put_nowait({"stage": "report", **result})
+                except Exception:
+                    queue.put_nowait({"stage": "failed", "mode": gateway.mode})
                 finally:
-                    task.cancel()
-                    await asyncio.gather(task, return_exceptions=True)
+                    queue.put_nowait(None)
 
-        return StreamingResponse(stream(), media_type="text/event-stream",
-                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+            task = asyncio.create_task(produce())
+            try:
+                while (event := await queue.get()) is not None:
+                    yield "data: " + json.dumps(event) + "\n\n"
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+        response = Stream(stream(), media_type="text/event-stream",
+                          headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+        response.release = release
+        return response
 
     return app
 
 
 if __name__ == "__main__":
     import uvicorn
-    if sys.argv[1:] not in ([], ["--live-free-credits"]):
-        sys.exit("Expected no arguments or --live-free-credits")
-    uvicorn.run(create_app(bool(sys.argv[1:]), contextual=True), host="127.0.0.1", port=8000,
+    import argparse
+    from .mcp import configured
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--live-free-credits", action="store_true")
+    for name, default in vars(Limits()).items():
+        parser.add_argument("--" + name.replace("_", "-"), type=int, default=default)
+    parser.add_argument("--approve-application-ceiling", type=int)
+    options = vars(parser.parse_args())
+    approved = options.pop("approve_application_ceiling")
+    if approved is not None and (approved != options["application"] or not options["live_free_credits"]):
+        parser.error("Explicit ceiling must match --application in live mode")
+    enabled = options.pop("live_free_credits") and configured()
+    try:
+        limits = Limits(**options)
+    except ValueError:
+        parser.error("Invalid execution limit")
+    uvicorn.run(create_app(enabled, contextual=True, limits=limits, approve_ceiling=approved is not None), host="127.0.0.1", port=8000,
                 access_log=False, proxy_headers=False, log_level="critical")

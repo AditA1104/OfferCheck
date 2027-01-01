@@ -34,13 +34,19 @@ class HttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(code, 200)
         events = [json.loads(line[6:]) for line in body.splitlines() if line]
         self.assertEqual(events[-1]["stage"], "report")
-        self.assertTrue(all(e["mode"] == "synthetic" for e in events))
+        self.assertTrue(all(e["mode"] == "local" for e in events))
 
     async def test_validation(self):
-        for bad in ({"url": "private"}, {"domain": "me@private.example"}, {"title": 123}):
+        for bad in ({"url": "private"}, {"title": 123}):
             code, body = await self.post({"company": "Microsoft", "title": "test", **bad})
             self.assertEqual(code, 422)
             self.assertNotIn(b"private", body)
+
+    async def test_optional_invalid_domain_is_local_only(self):
+        code, body = await self.post(dict(company="Lake",title="",domain="me@private.example"))
+        self.assertEqual(code,200)
+        self.assertNotIn(b"private.example",body)
+        self.assertIn(b"sender domain",body)
 
     async def test_boundaries(self):
         self.assertEqual((await self.post({}, b"https://external.example"))[0], 403)

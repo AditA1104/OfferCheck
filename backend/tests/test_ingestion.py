@@ -1,5 +1,6 @@
 import json
 import unittest
+from offercheck.usage import Ledger, Limits
 from unittest.mock import patch
 
 from offercheck import ingestion
@@ -101,7 +102,7 @@ class Ingestion(unittest.IsolatedAsyncioTestCase):
 
     async def test_live_endpoint_demands_exact_confirmation(self):
         from offercheck.api import create_app
-        server = create_app(live=True)
+        server = create_app(live=True, ledger=Ledger(Limits(), ":memory:"))
         claim = {"company":"Orbit Labs", "title":"Research Fellow", "mode":"live"}
         with patch("offercheck.api.Live") as client:
             for payload in [claim, dict(claim, confirmed={"company":"Other"})]:

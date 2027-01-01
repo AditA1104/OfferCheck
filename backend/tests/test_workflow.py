@@ -2,7 +2,7 @@ import asyncio
 import json
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from offercheck.assessment import EMPLOYERS, domain_ascii, sender_check
 from offercheck.providers import Demo, Live, request_for
@@ -18,7 +18,7 @@ class Cases(unittest.IsolatedAsyncioTestCase):
 
     async def test_supported(self):
         result = await self.run_case()
-        self.assertEqual(result["risk"], "Few detected indicators")
+        self.assertEqual(result["risk"], "Few detected warning signs")
         self.assertEqual(result["mode"], "synthetic")
         self.assertFalse(any(i["url"] for i in result["evidence"]))
         self.assertEqual(sum(e["stage"] == "execution_started" for e in self.events), 5)
@@ -26,7 +26,7 @@ class Cases(unittest.IsolatedAsyncioTestCase):
     async def test_impersonation(self):
         result = await self.run_case(domain="micr0soft.example",
                                      message="Pay a registration fee. Share your OTP.")
-        self.assertEqual(result["risk"], "Very high risk")
+        self.assertEqual(result["risk"], "Critical risk")
         self.assertEqual(result["heuristic_points"], 100)
         self.assertNotIn("OTP", json.dumps(result))
 
@@ -117,7 +117,7 @@ class Cases(unittest.IsolatedAsyncioTestCase):
         with patch("offercheck.providers.Client") as client:
             client.return_value.tool.return_value = ([["exa:post:/search", "managed"]], 1)
             with self.assertRaises(Failure):
-                Live().discover("exa")
+                Live(Mock()).discover("exa")
 
     def test_sender(self):
         for value in ["microsoft.com.example.org", "mіcrosoft.example", "microsoft-hiring.example"]:
@@ -145,7 +145,7 @@ class Cases(unittest.IsolatedAsyncioTestCase):
                 return {"status": 200, "body": body}, 1
 
         with patch("offercheck.providers.Client", Transport):
-            result = await self.run_case(Live(), "private.example", "internal@example.org")
+            result = await self.run_case(Live(Mock()), "private.example", "internal@example.org")
         self.assertEqual(len(Transport.calls), 10)
         self.assertNotIn("private.example", str(Transport.calls))
         self.assertNotIn("internal@example.org", str(Transport.calls))

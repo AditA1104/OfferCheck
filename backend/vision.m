@@ -29,6 +29,7 @@ int main(void) {
         h = CGImageGetHeight(image);
         VNRecognizeTextRequest *request = [VNRecognizeTextRequest new];
         request.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
+        request.minimumTextHeight = 0.005; // Small headers on tall screenshots.
         request.usesLanguageCorrection = NO;
 
         VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
@@ -44,6 +45,8 @@ int main(void) {
                 kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
             CGColorSpaceRelease(space);
             if (!ctx) return 5;
+            CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
+            CGContextFillRect(ctx, CGRectMake(0,0,w,h));
             CGContextDrawImage(ctx, CGRectMake(0,0,w,h), image);
             CGContextRelease(ctx);
             CVPixelBufferUnlockBaseAddress(pixels, 0);

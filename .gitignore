@@ -11,3 +11,6 @@ dist/
 *.key
 .DS_Store
 .attempt-*
+
+.offercheck-usage/
+.offercheck-browser-*/

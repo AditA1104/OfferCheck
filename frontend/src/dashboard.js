@@ -24,17 +24,21 @@ const icons = {
 const providers = {
   companyenrich:['Employer identity','CompanyEnrich','building'],
   gleif:['Legal registration','GLEIF','registry'],
-  exa:['Official vacancies','Exa','case'],
+  exa:['Public information','Exa','case'],
   tavily:['Independent research','Tavily','search'],
   firecrawl:['Website verification','Firecrawl','globe']
 };
 const labels = {
-  identity_research:'Independent identity research', evidence_added:'Evidence received', analysis_completed:'Local analysis complete',discovery_started:'Discovering',
-  discovery_completed:'Discovered',execution_started:'Checking',execution_completed:'Complete',
+  response_checked:'Response checked',identity_research:'Independent identity research', evidence_added:'Evidence received', analysis_completed:'Local analysis complete',discovery_started:'Discovering',
+  discovery_completed:'Discovered',execution_started:'Checking',execution_completed:'Reply received',
   timeout:'Timed out',unavailable:'Unavailable',skipped:'Skipped',fallback_to_careers_search:'Fallback'
 };
-const checks = {sender:'Sender domain',registry:'Legal entity',employer:'Employer',
-  vacancy:'Vacancy',vacancy_search:'Listing search',message:'Offer text',context:'External context'};
+const checks = {region:'Published location',recruiter:'Recruiter affiliation',conditions:'Certificate requirements',
+  internship_terms:'Internship terms',payment_policy:'Recruitment fee policy',sender:'Sender domain',registry:'Legal entity',employer:'Employer',
+  program:'Program',materials:'Free course access',duration:'Duration',fees:'Training costs',refund:'Refund terms',conditional:'Payment for employment',
+  compensation:'Compensation',eligibility:'Eligibility',issuer:'Certificate issuer',certification:'Certificate terms and recognition',
+  placement:'Placement promise',partnerships:'Corporate partnership',channel:'Application channel',
+  affiliation:'Institutional affiliation',vacancy:'Vacancy',vacancy_search:'Listing search',message:'Offer text',context:'External context'};
 const states = {supported:'Supported',unavailable:'Unavailable',unverified:'Unverified',
   suspicious:'Suspicious',contradicted:'Contradicted'};
 
@@ -108,7 +112,11 @@ export async function readEvents(stream, mode, update) {
   } finally { await reader.cancel().catch(()=>{}); }
 }
 
+const attemptNodes = new Map();
 function timeline() {
+  attemptNodes.clear();
+  $('attempts').replaceChildren();
+  $('attempts').hidden=true;
   $('steps').replaceChildren();
   $('events').replaceChildren();
   $('log').hidden = true;
@@ -126,14 +134,32 @@ function activity(event) {
   const {provider,stage,elapsed_ms} = event;
   let name = 'OfferCheck';
   if (stage === 'evidence_added') {
-    name = event.item.id + ' · ' + checks[event.item.check];
+    name = event.item.id + ' · ' + (checks[event.item.check] || event.item.check);
     appendFinding(event.item,event.mode);
   }
   if (provider !== 'local') {
     const item = $(provider);
     name = providers[provider][1];
+    if(Number.isInteger(event.attempt)) {
+      name='#'+event.attempt+' '+name;
+      if(stage==='discovery_started') {
+        const card=node('details');
+        card.append(node('summary'),node('p',event.phase));
+        $('attempts').hidden=false;
+        $('attempts').append(card);
+        attemptNodes.set(event.attempt,card);
+      }
+      const card=attemptNodes.get(event.attempt);
+      if(card) {
+        card.className=stage==='response_checked'?'checked':
+          ['unavailable','timeout'].includes(stage)?'interrupted':'';
+        card.querySelector('summary').textContent=name+' · '+labels[stage];
+        if(stage!=='discovery_started') card.append(node('small',labels[stage]+
+          (event.phase?' · '+event.phase:'')+(Number.isInteger(elapsed_ms)?' · '+elapsed_ms+' ms':'')));
+      }
+    }
     if (stage === 'fallback_to_careers_search') item.querySelector('strong').textContent='Vacancy fallback';
-    const state = stage === 'execution_completed' ? 'done' :
+    const state = ['execution_completed','response_checked'].includes(stage) ? 'done' :
       ['skipped','timeout','unavailable'].includes(stage) ? 'warn' : 'busy';
     item.className = 'step ' + state;
     item.querySelector('.status').textContent = labels[stage];
@@ -141,12 +167,15 @@ function activity(event) {
       item.querySelector('small').textContent = name + ' · ' + elapsed_ms + ' ms';
   }
   const timing = Number.isInteger(elapsed_ms) ? ' · ' + elapsed_ms + ' ms' : '';
-  $('events').append(node('li',name + ' · ' + labels[stage] + timing));
+  $('events').append(node('li',name + ' · ' + labels[stage] + (event.phase?' · '+event.phase:'') + timing));
   $('log').hidden = false;
 }
-function finishSteps(ended) {
+function finishSteps(ended,plan={}) {
+  for(const [id,reason] of Object.entries(plan)) {
+    if(Object.hasOwn(providers,id)) $(id).querySelector('div').append(node('small',reason,'why'));
+  }
   for (const item of $('steps').children) {
-    if (item.className === 'step') item.querySelector('.status').textContent = ended ? 'Not needed' : 'Not run';
+    if (item.className === 'step') item.querySelector('.status').textContent = ended ? 'Skipped' : 'Not run';
     if (item.classList.contains('busy')) {
       item.className = 'step warn';
       item.querySelector('.status').textContent = 'Incomplete';
@@ -164,66 +193,251 @@ const limits = {
   vacancy:'A real listing can be copied. Verify the exact job ID and recruitment channel.',
   message:'Local language rules can miss context. Review the highlighted wording below.'
 };
-function appendFinding(item,mode) {
+function appendFinding(item,mode,parent=$('rows')) {
   const vacancy = current.title + (current.reference ? ' · #' + current.reference : '');
-  const claims = {sender:current.domain || 'Not supplied',message:'Recruitment message',
-    vacancy,vacancy_search:vacancy};
+  const claims = {sender:current.domain || 'Not supplied',message:'Submitted message',program:current.programName || current.company || 'Program unknown',
+    vacancy:vacancy || 'Role unknown',vacancy_search:vacancy};
   const row = node('details',undefined,'finding');
   const head = node('summary',undefined,'pair');
   const claim = node('div'), evidence = node('div');
-  const source = providers[item.source]?.[1] || 'Local analysis';
-  claim.append(node('small',checks[item.check]),node('strong',claims[item.check] || current.company));
+  const source = providers[item.source]?.[1] || (item.source==='validated local suggestion'?'Validated suggestion':'Rules analysis');
+  claim.append(node('small',(checks[item.check] || item.check)),node('strong',claims[item.check] || current.company || 'Organization unknown'));
   evidence.append(node('small',item.id + ' · ' + source),
     node('strong',states[item.state] + ' · ',Object.hasOwn(states,item.state) ? item.state : ''),
     node('span',item.detail));
   head.append(claim,evidence);
   const more = node('div',undefined,'inside');
   more.append(node('strong',item.points ? '+' + item.points + ' heuristic points' : 'No points added'),
-    node('p',limits[item.check]));
-  if (Array.isArray(item.span) && item.span.length===2) {
-    const [start,end]=item.span;
+    node('p',limits[item.check] || limits.context));
+  const passage=item.context_span || item.span;
+  if (Array.isArray(passage) && passage.length===2) {
+    const [start,end]=passage;
     const chars=Array.from(current.message);
     if (Number.isInteger(start) && Number.isInteger(end) && start>=0 && end<=chars.length && end>start)
       more.append(node('blockquote','“'+chars.slice(start,end).join('')+'”'));
   }
   const url = citation(item.url,mode);
+  if(item.publisher) more.append(node('p',attribution(item)));
+  if(item.title) more.append(node('strong',item.title));
+  if(item.excerpt) more.append(node('blockquote',item.excerpt));
   if (url) {
     const link = node('a','Open source · ' + url.hostname + ' ↗');
     link.href=url.href; link.rel='noopener noreferrer'; link.target='_blank';
     more.append(link);
   } else more.append(node('p',mode==='synthetic' ? 'Demo · No external citation.' : 'No direct public link available.'));
   row.append(head,more);
-  $('rows').append(row);
+  parent.append(row);
+}
+function sourceLabel(report) {
+  if(report.hosted) return 'Hosted rules analysis · No public research';
+  if(report.mode==='synthetic') return 'DEMO  /  Synthetic provider evidence';
+  if(report.local_only || report.mode==='local') return 'Local-only analysis · Limited verification coverage';
+  return 'Live investigation';
+}
+const ledgerErrors={
+  ledger_locked:'Usage database busy or locked.',
+  ledger_persistence:'Usage database unavailable. Check storage and permissions.',
+  ledger_accounting:'Usage accounting conflict. Review the ledger before continuing.'
+};
+function capacityText(u) {
+  if(!Number.isInteger(u?.remaining)) return '';
+  let text='Execution capacity · '+u.remaining+' available';
+  if(Number.isInteger(u.session_remaining)) text+=' · Session '+u.session_remaining+'/'+u.session_limit+
+    ' left · Installation '+u.application_remaining+'/'+u.application_limit+' left';
+  if(u.reserved) text+=' · '+u.reserved+' reserved across active or interrupted cases';
+  return text;
+}
+function usageLines(report) {
+  if(report.accounting_error) return [ledgerErrors[report.accounting_error]+' Final counts unknown. Do not repeat.'];
+  const u=report.usage;
+  if(!u) return [];
+  const lines=[u.discoveries+' discovery attempts · '+u.attempts+' execution attempts · '+
+    u.confirmed+' provider responses · Produck credit usage unconfirmed'];
+  if(Number.isInteger(u.session_attempts)) lines.push('Execution attempts · '+u.session_attempts+
+    ' this server session · '+u.application_attempts+' across the installation');
+  if(capacityText(u)) lines.push(capacityText(u));
+  if(u.attempts>u.confirmed) lines.push('Some submissions have unknown outcomes. Do not repeat them.');
+  return lines;
+}
+function verdict(report) {
+  if(report.headline) return report.headline;
+  return report.risk === 'Inconclusive' ? 'Inconclusive — insufficient evidence' : report.band || report.risk;
+}
+function combination(report) {
+  const pair=report.interaction;
+  if(!pair) return [];
+  return [pair.evidence.join(' + ')+' · '+pair.reason+'. Minimum '+pair.floor+
+    ' heuristic points (+'+pair.added+'). Only the strongest combination applies.'];
+}
+function traceLine(step) {
+  return (step.attempt?'#'+step.attempt+' ':'')+step.provider+' · '+step.purpose+' · '+step.status+
+    (step.outcome?' · '+step.outcome:'')+(Number.isInteger(step.elapsed_ms)?' · '+step.elapsed_ms+' ms':'')+(step.phase?' · '+step.phase:'')+
+    (step.returned===undefined?'':' · '+step.returned+' records · '+step.relevant+' relevant links · '+step.findings+' findings');
+}
+function coverage(report) {
+  if(report.hosted) return 'External verification unavailable in the hosted edition';
+  const total=(report.objectives || report.unresolved).length;
+  if(report.budgetBlocked) return 'Verification paused · Execution limit reached';
+  return 'Verification coverage · '+(total-report.unresolved.length)+'/'+total+' objectives supported';
+}
+function payLines(report) {
+  const {pay,workload,hourly}=report.economics || {};
+  const lines=[];
+  if(pay) lines.push('Advertised pay · '+pay.currency+' '+pay.amount+(pay.frequency?' per '+pay.frequency:' · frequency unclear'));
+  if(workload) lines.push('Workload · '+(workload.min_hours===workload.max_hours?workload.min_hours:workload.min_hours+'–'+workload.max_hours)+' hours'+
+    (workload.frequency?' per '+workload.frequency:' · frequency unclear'));
+  if(hourly && pay) lines.push('Implied hourly rate · '+pay.currency+' '+(hourly[0]===hourly[1]?hourly[0]:hourly[0]+'–'+hourly[1])+' · Based on the message only');
+  return lines;
+}
+function groups(report) {
+  const facts=report.evidence.filter(i=>i.state==='supported' && !report.unresolved.includes(i.check));
+  const names=items=>[...new Set(items.map(i=>checks[i.check] || i.check))].join(', ') || 'None';
+  return ['Confirmed facts · '+names(facts.filter(i=>!i.authority)),
+    'Organizer disclosures · '+names(facts.filter(i=>i.authority==='organizer')),
+    'Independently corroborated · '+names(facts.filter(i=>i.authority==='independent')),
+    'Unverified claims and gaps · '+(report.unresolved.map(k=>checks[k] || k).join(', ') || 'None'),
+    'Contradictory evidence · '+names(report.evidence.filter(i=>i.state==='contradicted'))];
+}
+function attribution(item) {
+  const kind=({organizer:'Organizer publication',independent:'Independent source'})[item.authority] || 'Research lead';
+  return kind+' · '+item.publisher+(item.repeats?' · Repeats '+item.repeats+' (counted once)':'');
+}
+export function reportText(report, offer, timestamp) {
+  const lines = ['INVESTIGATION REPORT  /  '+timestamp,
+    sourceLabel(report),...usageLines(report),
+    [offer.company,offer.programName || offer.title].filter(Boolean).join(' · ') || 'Subject unknown',
+    'Extraction · '+offer.engine+'   /   Scoring · Fixed rules',
+    report.opportunity || 'Opportunity unspecified',
+    ...(report.historical ? ['Current records cannot establish historical facts.'] : []),
+    '',verdict(report)+(report.risk==='Inconclusive'?'':' · '+report.heuristic_points+'/100 heuristic points'),
+    report.immediate || '',...(report.inputNotes || []),
+    ...(report.dimensions || []).map(d=>d.label+' · '+d.description),
+    ...(report.key_findings || []).map(k=>(k.id || 'Open')+' · '+(k.text || checks[k.check] || k.check)),
+    ...groups(report),...combination(report),report.warning, 'Missing evidence adds zero points. Total capped at 100.',
+    report.summary || '',coverage(report),...payLines(report),...(report.trace || []).map(traceLine),
+    ...Object.entries(report.diagnostics || {}).map(([key,value])=>key+' · '+value),
+    report.advice,'','EVIDENCE'];
+  for (const item of report.evidence) {
+    lines.push('',item.id+'   '+(checks[item.check] || item.check)+' · '+states[item.state]+' · +'+item.points+
+      ' · '+(providers[item.source]?.[1] || 'Rules analysis'),item.detail);
+    if(item.documents) for(const label of Object.keys(item.documents)) lines.push('Requested · '+label);
+    if(item.publisher) lines.push(attribution(item));
+    if(item.title || item.excerpt) lines.push(item.title || '',item.excerpt || '');
+    if(item.why) lines.push(item.why);
+    const url=citation(item.url,report.mode);
+    if(url) lines.push(url.href);
+  }
+  lines.push('','A registered employer or genuine listing cannot authenticate a sender.',
+    'Original message, sender address and local reference omitted.');
+  return lines.map(line=>line.replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g,' ')).join('\n');
 }
 function render(report) {
   const box = $('summary'), points = report.heuristic_points;
   const heading = node('div',undefined,'row');
   const score = node('div',points,'score');
   score.append(node('small','/ 100'));
-  heading.append(node('h2',report.risk,points >= 35 ? 'suspicious' : ''),score);
-  const meter = node('meter');
-  meter.max=100; meter.low=15; meter.high=35; meter.optimum=0; meter.value=points;
+  heading.append(node('h2',verdict(report),points >= 40 ? 'suspicious' : report.headline && !report.headline.includes('unverified') && !points ? 'supported' : report.unresolved.length || points>=20 ? 'unverified' : ''),...(report.risk==='Inconclusive'?[]:[score]));
+  const meter = node('progress');
+  meter.max=100; meter.className=points>=40?'danger':points>=20?'caution':'neutral'; meter.value=points;
   meter.setAttribute('aria-label','Heuristic risk points');
-  box.replaceChildren(node('div',report.mode === 'live' ? 'Live assessment' : 'Demo · Synthetic provider evidence','kicker'),
-    heading,meter,node('p',report.warning),node('h3','What affected the score'));
-  const reasons = report.evidence.filter(item=>item.points);
+  box.replaceChildren(node('div',sourceLabel(report),'kicker'),
+    node('strong',[current.company,current.programName || current.title,report.opportunity].filter(Boolean).join(' · ')),
+    heading,...(report.risk==='Inconclusive'?[]:[meter]),node('strong',coverage(report),'coverage'),
+    node('p',report.summary || ''),...((report.inputNotes || []).map(note=>node('p',note,'unverified'))));
+  if(report.immediate) box.append(node('div',report.immediate,'nextAction'+(points>=40?' urgent':'')));
+  const highlights=node('ul',undefined,'highlights');
+  for(const k of report.key_findings || []) {
+    highlights.append(node('li',k.text ? k.text+' · '+k.id : (checks[k.check] || k.check)+' unresolved',k.state));
+  }
+  const grid=node('div',undefined,'dimensions');
+  for(const d of report.dimensions || []) {
+    const tile=node('div');
+    tile.append(node('small',d.label),node('strong',d.description,d.state));
+    grid.append(tile);
+  }
+  box.append(highlights,grid,node('p',report.warning));
+  box.classList.add('assessed');
+  const timestamp=new Date().toISOString();
+  const text=reportText(report,current,timestamp);
+  const printout=$('printText');
+  printout.replaceChildren();
+  for(const line of text.split('\n')) {
+    const heading=['EVIDENCE','INVESTIGATION REPORT'].some(prefix=>line.startsWith(prefix));
+    const item=node(heading?'h2':'p',line);
+    if(/^E\d+   /.test(line)) item.className='evidenceHeading';
+    printout.append(item);
+  }
+  const actions=node('div',undefined,'exports');
+  const print=node('button','Print / Save PDF'), download=node('button','Download text');
+  print.onclick=()=>window.print();
+  download.onclick=()=>{
+    const link=node('a');
+    link.href=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'}));
+    link.download='OfferCheck-report.txt';
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+  };
+  actions.append(print,download);
+  const reasons = report.evidence.filter(item=>item.points).sort((a,b)=>b.points-a.points);
+  if(reasons.length) box.append(node('h3','All detected concerns'));
+  const breakdown=node('details');
+  breakdown.append(node('summary','Individual weights and supporting excerpts'));
   for (const item of reasons) {
     const reason = node('div',undefined,'row reason');
     reason.append(node('span',item.id + ' · ' + item.detail),node('strong','+' + item.points,'suspicious'));
     box.append(reason);
+    if(item.documents) for(const label of Object.keys(item.documents))
+      box.append(node('div','• '+label+' requested · '+item.id,'suspicious'));
+    if(item.why) breakdown.append(node('p',item.id+' · '+item.why));
+    if(item.basis) breakdown.append(node('p',item.basis));
+    for(const span of [item.context_span || item.span,item.related_span].filter(Boolean)) {
+      const quote=Array.from(current.message || '').slice(...span).join('');
+      if(quote) breakdown.append(node('blockquote','“'+quote+'”'));
+    }
   }
-  if (!reasons.length) box.append(node('p','No scored indicators detected. Missing evidence adds no points.'));
-  box.append(node('h3','Unresolved checks'),node('p',report.unresolved.map(k=>checks[k]).join(' · ') ||
-    'All core checks have support. The recruiter’s identity still needs confirmation.'),
-    node('h3','Recommended action'),node('p',report.advice));
-  if (report.unresolved.includes('sender')) box.append(node('p','Find the employer’s contact independently. Avoid replying to the supplied address until confirmed.'));
-  if (current.employment) box.append(node('p','Employment type: '+current.employment+' · Local only.'));
+  if(reasons.length) box.append(breakdown);
+  for(const explanation of combination(report)) {
+    box.append(node('h3','Combined risk'),node('p',explanation));
+  }
+  for(const item of report.evidence.filter(i=>i.state==='contradicted' && !i.points)) {
+    box.append(node('p',item.id+' · '+item.detail,'contradicted'));
+  }
+  if(!reasons.length && !report.headline) {
+    const context=report.evidence.filter(i=>i.check==='message' && i.state==='unverified');
+    box.append(node('p',context.find(i=>i.detail.startsWith('Work and fees'))?.detail ||
+      context[0]?.detail || 'No scored indicators detected. Missing evidence adds no points.'));
+  }
+  const detail=node('details');
+  detail.append(node('summary','Claim coverage and further checks'),...groups(report).map(line=>node('p',line)),
+    node('p',report.advice));
+  box.append(...payLines(report).map(line=>node('p',line)),detail);
+  const technical=node('details');
+  technical.append(node('summary','Execution and scoring details'),...usageLines(report).map(line=>node('p',line)),
+    node('p','Few 0–19 · Caution 20–39 · High 40–69 · Very high 70–89 · Critical 90–100 · Capped at 100'));
+  for(const step of report.trace || []) technical.append(node('p',traceLine(step)));
+  box.append(technical);
+  if (current.employment && report.opportunity!=='Standalone educational course') box.append(node('p','Employment type: '+current.employment+' · Local only.'));
   if (current.historical) box.append(node('p','Check the offer against records from its original date. Current job searches were skipped.'));
-  else if (report.unresolved.includes('vacancy')) box.append(node('p','Compare the reference and job title with the official careers site.'));
+  else if (!report.program && report.unresolved.includes('vacancy')) box.append(node('p','Compare the reference and job title with the official careers site.'));
   if (current.location) box.append(node('p','Claimed location: ' + current.location + ' · Local only, not verified.'));
-  if ($('rows').children.length !== report.evidence.length+1) {
-    resetRows(report.mode);
-    for (const item of report.evidence) appendFinding(item,report.mode);
+  box.append(node('p','Extraction · '+current.engine+' · Fixed scoring rules'),
+    actions,node('p','Exports include employer, role, normalized pay and evidence. Review before sharing.'));
+  resetRows(report.mode);
+  const buckets=new Map();
+  for(const item of report.evidence) {
+    const key=item.check==='message' && item.points ? item.id : item.check;
+    if(!buckets.has(key)) buckets.set(key,[]);
+    buckets.get(key).push(item);
+  }
+  for(const items of buckets.values()) {
+    if(items.length===1 || report.evidence.length<7) {
+      for(const item of items) appendFinding(item,report.mode);
+      continue;
+    }
+    const group=node('details',undefined,'evidenceGroup');
+    group.append(node('summary',(checks[items[0].check] || items[0].check)+' · '+items.length+' findings'));
+    for(const item of items) appendFinding(item,report.mode,group);
+    $('rows').append(group);
   }
   $('title').textContent='Investigation report';
   $('actions').hidden=false;
@@ -231,7 +445,7 @@ function render(report) {
 }
 function resetRows(mode) {
   const header = node('div',undefined,'pair');
-  header.append(node('span','Offer claim'),node('span',mode==='live' ? 'Investigation evidence' : 'Demo evidence'));
+  header.append(node('span','Offer claim'),node('span',mode==='synthetic' ? 'Demo evidence' : 'Investigation evidence'));
   $('rows').replaceChildren(header);
 }
 function annotate(box,text,spans) {
@@ -265,29 +479,65 @@ function notice(text='') {
   $('error').textContent=text;
   $('error').hidden=!text;
 }
+function showOrigins(result,text) {
+  const list=$('origins'), chars=Array.from(text);
+  list.replaceChildren();
+  const extracted={company:'Organization',domain:'Sender domain',reference:'Job reference',title:'Role',
+    employment:'Employment type',location:'Location'};
+  for(const [key,source] of Object.entries(result.field_sources || {})) {
+    if(!extracted[key]) continue;
+    const value=source.span?chars.slice(...source.span).join(''):result.fields[key];
+    const method=source.method==='labelled'?'Explicit label':source.method==='suggestion'?'Local suggestion · review':'Inferred · review';
+    list.append(node('p',extracted[key]+' · '+method),node('strong',value));
+  }
+  const roles={program:'Program',organizer:'Organizer',employer:'Employer',sender:'Sender display',
+    recruiter:'Recruiter',platform:'Platform',course_code:'Course code',certificate:'Credential',
+    deadline:'Deadline',issuer:'Issuer claim',affiliation:'Affiliation claim',partnerships:'Partnership claim'};
+  for(const [key,spans] of Object.entries(result.entities || {})) {
+    if(!roles[key]) continue;
+    for(const span of spans) list.append(node('p',roles[key]+' · Local excerpt'),node('strong',chars.slice(...span).join('').trim()));
+  }
+  $('fieldOrigins').hidden=!list.children.length;
+}
 function init() {
   fingerprint();
+  const hosted=document.documentElement?.dataset?.hosted==='true';
   document.querySelectorAll('[data-icon]').forEach(el=>icon(el,el.dataset.icon));
-  let mode='synthetic', tab='paste', ready=false, liveAvailable=false, vision=false;
+  let mode='local', tab='paste', ready=false, liveAvailable=false, vision=false;
   let historical=false, busy=false, pending=false, generation=0, debounce, parsed='', spans=[];
+  let year=null, programTerms=null, partnerOption=null, availability="configuration";
+  let pdf=false, samples={}, engine='Local rules only', fileNote='';
   const corrected=new Set();
   function controls() {
+    $('editor').setAttribute('aria-busy',String(pending));
+    $('home').disabled=busy;
+    $('tryDemo').setAttribute('aria-disabled',String(!ready || busy));
     $('start').disabled=!ready || busy || pending || (mode==='live' && !liveAvailable);
-    for (const id of ['fields','message','sample','clear','live','demo','paste','manual','image','file'])
+    for (const id of ['fields','message','scenario','sample','clear','paste','manual','image','file'])
       $(id).disabled=busy;
-    $('browse').disabled=!vision || busy;
+    $('browse').disabled=!(vision || pdf) || busy;
     $('cta').textContent=busy ? 'Processing…' : pending ? 'Reading message…' :
-      mode==='live' ? 'Review public terms' : 'Run investigation';
+      hosted ? 'Analyze text' : mode==='live' ? 'Review public terms' : 'Analyze locally';
   }
-  function select(next) {
-    mode=next;
-    const demo=mode==='synthetic';
-    $('demo').setAttribute('aria-pressed',String(demo));
-    $('live').setAttribute('aria-pressed',String(!demo));
-    $('sample').hidden=!demo;
-    $('modeNote').textContent=demo ? 'Demo mode · Synthetic provider results, no external calls.' :
-      liveAvailable ? 'Confirm public search terms before any live requests.' :
-      'Live mode unavailable. Start a fresh server with --live-free-credits.';
+  let caseLimit=10, capacity='';
+  function showCapacity(usage) {
+    const text=capacityText(usage); capacity=text;
+    $('capacity').hidden=!text;
+    $('capacity').textContent=text;
+    $('limit').textContent=String(Math.min(caseLimit,usage?.remaining ?? caseLimit));
+  }
+  function select() {
+    mode=liveAvailable?'live':'local';
+    if(hosted) {
+      mode='local';
+      $('modeNote').textContent='Hosted rules only · No live research, uploads or AI services.';
+      controls();
+      return;
+    }
+    $('modeNote').textContent=liveAvailable ?
+      'Live research · Approve public terms first. Fictional examples use real searches too.' :
+      'Local-only analysis · '+({...ledgerErrors,ledger:'Usage tracking unavailable.',reserved:'Capacity currently held by investigations.',budget:'No execution capacity available.',
+        configuration:'Live access is not configured.'}[availability] || 'Public verification unavailable.')+' No provider calls.';
     controls();
   }
   function switchTab(next) {
@@ -297,6 +547,7 @@ function init() {
     $('upload').hidden=tab!=='image';
     $('manualNote').hidden=tab!=='manual';
     $('annotation').hidden=tab==='manual' || !spans.length;
+    $('analysisNote').hidden=tab==='manual';
     if (tab==='manual') $('company').focus();
     if (tab==='paste') $('message').focus();
   }
@@ -306,24 +557,28 @@ function init() {
   function reset(clear) {
     if(clear) {
       generation++; clearTimeout(debounce); pending=false; corrected.clear();
-      $('details').reset(); $('preview').replaceChildren(); spans=[]; parsed=''; historical=false; $('analysisNote').textContent='';
+      partnerOption=null; $('partnerValue').textContent=''; $('sharePartner').checked=false;
+      $('shareYear').checked=false; $('yearValue').textContent='';
+      $('fieldOrigins').hidden=true; $('origins').replaceChildren();
+      $('details').reset(); $('preview').replaceChildren(); spans=[]; programTerms=null; parsed=''; historical=false; year=null; $('analysisNote').textContent='';
       $('annotation').hidden=true; $('parseStatus').textContent='Awaiting input';
       $('reviewNote').textContent='Details fill in as you paste. Check and correct them here.';
       switchTab('paste');
     }
     current=null;
-    for(const id of ['rows','summary','marked','terms','suggestions']) $(id).replaceChildren();
+    for(const id of ['printText','rows','summary','marked','terms','suggestions']) $(id).replaceChildren();
     for(const id of ['results','summary','comparison','actions','original']) $(id).hidden=true;
-    $('entry').hidden=$('modes').hidden=false;
+    $('stop').hidden=true;
+    $('entry').hidden=false;
     $('title').textContent='Investigate an offer';
-    $('subtitle').textContent='Check the sender, employer and vacancy before you trust a job offer.';
+    $('subtitle').textContent='Check a job offer, internship, fellowship, contributor program or course before responding.';
     $('eyebrow').textContent='Recruitment forensics';
-    count(); timeline(); notice(); select(clear || !liveAvailable?'synthetic':mode);
+    count(); timeline(); notice(); select();
   }
   async function extract() {
     const text=$('message').value, ticket=++generation;
     clearTimeout(debounce); count(); spans=[]; $('annotation').hidden=true;
-    pending=true; controls(); $('parseStatus').textContent='Reading locally…';
+    pending=true; controls(); $('parseStatus').textContent=hosted?'Extracting details…':'Reading locally…';
     try {
       const reply=await post('/extract',{message:text});
       if(!reply.ok) throw Error();
@@ -332,12 +587,15 @@ function init() {
       for(const [key,id] of Object.entries(fieldIds)) {
         if(!corrected.has(id)) $(id).value=result.fields[key] || '';
       }
-      parsed=text; spans=result.spans;
-      historical=Boolean(result.historical);
-      const engine=result.engine==='on-device'?'Apple on-device review + rules':'Local rules';
-      $('analysisNote').textContent=text ? engine +
+      showOrigins(result,text);
+      parsed=text; spans=result.spans; programTerms=result.opportunity?.terms || null;
+      partnerOption=result.opportunity?.partner_option || null;
+      historical=Boolean(result.historical); year=result.archive_year || null;
+      engine=hosted?'Hosted rules':result.engine==='on-device'?'Apple on-device AI suggestions + rules':'Local rules only · AI unavailable or skipped';
+      $('analysisNote').textContent=text ? engine + (result.opportunity ? ' · '+result.opportunity.kind : '') +
         (result.suggested?.length ? ' · Confirm suggested '+result.suggested.join(', ') : '')+
         (historical ? ' · Old or uncertain date. Current vacancy checks will be skipped.' : '') : '';
+      if(programTerms?.program) $('analysisNote').textContent+=' · Research subject · '+programTerms.program;
       annotate($('preview'),text,spans);
       $('annotation').hidden=tab==='manual'||!spans.length;
       const n=Object.keys(result.fields).length;
@@ -348,7 +606,7 @@ function init() {
     } catch {
       if(ticket===generation) {
         $('parseStatus').textContent='Extraction failed';
-        notice('Could not read the message locally. Check its length or use manual entry.');
+        notice('Could not read the message. Check its length or use manual entry.');
       }
     } finally {
       if(ticket===generation) { pending=false; controls(); }
@@ -358,7 +616,7 @@ function init() {
   $('message').oninput=()=>{
     generation++; clearTimeout(debounce); count(); pending=true; controls();
     $('annotation').hidden=true;
-    $('parseStatus').textContent='Reading locally…';
+    $('parseStatus').textContent=hosted?'Extracting details…':'Reading locally…';
     debounce=setTimeout(extract,350);
   };
   function replaceOK() {
@@ -367,13 +625,35 @@ function init() {
   }
   $('sample').onclick=async()=>{
     if(!replaceOK()) return;
+    const choice=$('scenario').value;
+    const sample=samples[choice] || Object.values(samples)[0];
+    if(!sample) return notice('No sample available.');
     reset(true);
-    $('message').value=['From: Recruiting <recruitment@micr0soft.example>',
-      'Subject: Job offer – Software Engineer at Microsoft','Location: Bengaluru','',
-      'Congratulations! Please pay a registration fee of ₹2,500 to receive your offer letter.'].join('\n');
+    $('scenario').value=choice || Object.keys(samples)[0];
+    $('message').value=sample;
     await extract();
   };
   for (const name of ['paste','image','manual']) $(name).onclick=()=>switchTab(name);
+  function workspace(show) {
+    $('landing').hidden=$('navigation').hidden=show;
+    $('workspace').hidden=!show;
+    if(show) $('title').focus();
+    else $('home').focus();
+    window.scrollTo(0,0);
+  }
+  $('home').onclick=()=>{if(!busy) workspace(false);};
+  $('investigate').onclick=event=>{
+    event.preventDefault();
+    workspace(true);
+    if(!$('results').hidden && replaceOK()) reset(true);
+  };
+  $('tryDemo').onclick=async event=>{
+    event.preventDefault();
+    if(busy) return;
+    workspace(true);
+    if(!ready) return;
+    await $('sample').onclick();
+  };
   $('edit').onclick=()=>{reset(false); $('company').focus();};
   $('reset').onclick=$('clear').onclick=()=>reset(true);
   $('help').onclick=()=>$('guide').showModal();
@@ -382,63 +662,69 @@ function init() {
     const dark=document.documentElement.classList.toggle('dark');
     $('theme').setAttribute('aria-pressed',String(dark));
   };
-  $('demo').onclick=()=>{select('synthetic'); if(ready) notice();};
-  $('live').onclick=()=>{select('live'); if(ready) notice(liveAvailable?'':'Live checks are disabled or already used. Demo mode remains available.');};
-  async function readImage(file) {
-    if(busy || !$('results').hidden) return;
-    if(!vision) return notice('Vision is unavailable. Paste text or use manual entry.');
-    if(!file || !['image/png','image/jpeg'].includes(file.type) || file.size>5*1024*1024)
-      return notice('Select one PNG or JPEG up to 5 MiB.');
+  async function readFile(file) {
+    if($('workspace').hidden || busy || !$('results').hidden) return;
+    const isPDF=file?.type==='application/pdf';
+    if(isPDF ? !pdf : !vision) return notice('Local reader unavailable for this format. Paste text or use manual entry.');
+    if(!file || !['image/png','image/jpeg','application/pdf'].includes(file.type) || file.size>5*1024*1024)
+      return notice('Select one PNG, JPEG or PDF up to 5 MiB.');
     if(!replaceOK()) return;
     busy=true; controls(); notice(); switchTab('image');
-    $('ocrNote').textContent='Reading screenshot with local Vision…';
+    $('ocrNote').textContent=isPDF?'Reading PDF text locally…':'Reading screenshot with local Vision…';
     try {
-      const response=await post('/ocr',file,file.type);
-      if(response.status===503) return notice('Local Vision is unavailable. Paste the text or enter the details manually.');
+      const response=await post(isPDF?'/pdf':'/ocr',file,file.type);
+      if(response.status===503) return notice('Local reader is unavailable. Paste the text or enter the details manually.');
       if(!response.ok) throw Error();
       const data=await response.json();
-      const previousMode=mode;
-      reset(true); select(previousMode);
+
+      reset(true);
       $('message').value=data.message;
       await extract();
     } catch {
-      notice('Vision could not read this image. Try a clear, upright crop under 16 megapixels or paste the text.');
+      notice(isPDF?'Use an unencrypted text PDF with up to 12 pages and 8,000 characters.':'Vision could not read this image. Try a clear, upright crop under 16 megapixels or paste the text.');
     } finally {
       busy=false; controls();
-      $('ocrNote').textContent='Local macOS Vision · PNG or JPEG · 5 MiB max';
+      $('ocrNote').textContent=fileNote;
     }
   }
   $('browse').onclick=()=>$('file').click();
   $('file').onchange=()=>{
     const file=$('file').files[0]; $('file').value='';
-    if(file) return readImage(file);
+    if(file) return readFile(file);
   };
   document.ondragover=event=>{
     event.preventDefault();
-    if(!busy) $('drop').classList.add('drag');
+    if(!busy && !$('workspace').hidden) $('drop').classList.add('drag');
   };
   document.ondragleave=()=>$('drop').classList.remove('drag');
   document.ondrop=event=>{
     event.preventDefault(); document.ondragleave();
-    if(event.dataTransfer.files.length===1) return readImage(event.dataTransfer.files[0]);
-    notice('Drop a single PNG or JPEG. Paste text directly into the editor.');
+    if(event.dataTransfer.files.length===1) return readFile(event.dataTransfer.files[0]);
+    notice('Drop a single PNG, JPEG or PDF. Paste text directly into the editor.');
   };
   document.onpaste=event=>{
     const files=event.clipboardData?.files;
     if(!files?.length) return;
     event.preventDefault();
-    if(files.length===1) return readImage(files[0]);
+    if(files.length===1) return readFile(files[0]);
     notice('Paste a single screenshot.');
   };
-  function confirmPublic(terms) {
+  function confirmPublic(terms,archiveYear,partner) {
+    $('partnerOption').hidden=!partner;
+    $('sharePartner').checked=false;
+    $('partnerValue').textContent=partner || '';
+    $('yearOption').hidden=!archiveYear;
+    $('shareYear').checked=false;
+    $('yearValue').textContent=archiveYear || '';
     $('terms').replaceChildren();
-    for(const [field,label] of [['company','Employer'],['legal','Registry name'],['title','Job title']]) {
+    for(const [field,label] of [['company','Organization'],['legal','Registry name'],['title','Job title'],['program','Program'],['region','Public program location'],['sites','Reviewed site candidates'],['research','Exa terms'],['reviews','Tavily terms'],['partner','Claimed partner'],['partners','Additional partner searches'],['publication','Publication domain'],['alternative','Alternative if corroborated'],['followups','Possible follow-up terms']]) {
       if(terms[field]) $('terms').append(node('dt',label),node('dd',terms[field]));
     }
     return new Promise(resolve=>{
       const dialog=$('consent');
-      dialog.onclose=()=>{ $('terms').replaceChildren(); resolve(dialog.returnValue==='approve'); };
+      dialog.onclose=()=>{ $('terms').replaceChildren(); resolve(dialog.returnValue); };
       $('cancel').onclick=()=>dialog.close('cancel');
+      $('localOnly').onclick=()=>dialog.close('local');
       $('approve').onclick=()=>dialog.close('approve');
       dialog.returnValue='cancel';
       dialog.showModal();
@@ -446,16 +732,17 @@ function init() {
     });
   }
   function begin(offer) {
+    $('summary').classList.remove('assessed');
     current=offer; timeline(); resetRows(mode);
-    $('entry').hidden=$('modes').hidden=true;
+    $('entry').hidden=true;
     $('results').hidden=$('comparison').hidden=$('summary').hidden=false;
     $('summary').replaceChildren(node('h2','Evaluating evidence…'),node('p','Risk points appear when the assessment is complete.'));
-    $('eyebrow').textContent=mode==='live'?'Live investigation':'Demo · Synthetic provider evidence';
+    $('eyebrow').textContent=hosted?'Hosted rules':mode==='live'?'Live investigation':'Local-only analysis';
     $('title').textContent='Investigation in progress';
     $('subtitle').textContent=[offer.company,offer.title].filter(Boolean).join(' · ');
     $('title').focus();
     $('phase').textContent='Investigating…';
-    $('phaseNote').textContent=mode==='live'?'Live provider activity':'Demo · Simulated activity';
+    $('phaseNote').textContent=hosted?'Checking the submitted text…':(mode==='live'?'Live provider activity':'Local checks only')+' · Completed calls can leave claims unresolved.';
     $('original').hidden=!offer.message;
     $('originNote').textContent='Highlighted phrases are local indicators. Links are plain text.';
     annotate($('marked'),offer.message,spans);
@@ -463,7 +750,7 @@ function init() {
     for (const s of spans.filter(s=>s.advisory)) {
       const quote=Array.from(offer.message).slice(s.start,s.end).join('');
       if(quote) $('suggestions').append(node('p','Apple on-device suggestion · '+s.label+
-        ' · No points added'),node('blockquote','“'+quote+'”'));
+        ' · Checked against local rules'),node('blockquote','“'+quote+'”'));
     }
     $('results').classList.add('running');
   }
@@ -471,29 +758,59 @@ function init() {
     event.preventDefault();
     if(busy || !ready || !$('results').hidden || mode==='live' && !liveAvailable) return;
     const message=tab==='manual'?'':$('message').value;
-    if(tab!=='manual' && (pending || parsed!==message)) {
+    if(pending) return;
+    if(tab!=='manual' && parsed!==message) {
       await extract();
       if(parsed!==message || busy || pending) return;
     }
-    const domain=senderDomain($('sender').value);
-    if(domain===null) return notice('Enter a sender domain without a URL or path.');
+    const domain=senderDomain($('sender').value) ?? '';
     const offer={company:$('company').value.trim(),title:$('role').value.trim(),
       historical:Boolean($("archive").checked || (message && historical)),domain,reference:$('ref').value.trim(),message,mode};
-    if(!offer.company) return notice('Enter or confirm the employer before investigating.');
+    if(message) offer.suggestions=spans.filter(s=>s.advisory && s.kind).map(s=>({
+      kind:s.kind,quote:Array.from(message).slice(s.start,s.end).join('')
+    }));
+    const noSubject=!offer.company && !(message && programTerms?.program) && (!offer.title || offer.historical);
+    if(noSubject) offer.mode=mode='local';
+    if(!offer.company && !message.trim()) return notice('Enter an employer or paste a recruitment message.');
     busy=true; controls(); notice();
-    let timer, deadline, started=false;
+    let timer, deadline, started=false, cancelled=false, rejected=false;
     let failure='Investigation interrupted. No complete report received.';
     try {
       if(mode==='live') {
-        const response=await post('/preview',{company:offer.company,title:offer.historical ? '' : offer.title});
-        if(!response.ok) return notice('Use short public names without contact details, links or long numbers.');
-        const terms=await response.json();
-        if(!await confirmPublic(terms)) return;
-        offer.confirmed=terms;
-        liveAvailable=false;
+        const program=message && programTerms;
+        let terms;
+        if(!offer.company && program?.program) {
+          terms={company:'',legal:'',title:'',...program};
+        } else {
+          const title=offer.historical || program ? '' : offer.title;
+          let response=await post('/preview',{company:offer.company,title});
+          if(response.status===422 && offer.company && title) {
+            response=await post('/preview',{company:'',title});
+          }
+          if(!response.ok) {
+            if(response.status!==422) throw Error();
+            // Reuse only the public subject independently reconstructed by the backend.
+            if(program?.program) terms={company:'',legal:'',title:'',...program};
+            else offer.mode=mode='local';
+          } else {
+            terms=await response.json();
+            if(program) Object.assign(terms,program);
+          }
+        }
+        if(terms) {
+        const archiveYear=message && offer.historical ? year : null;
+        const choice=await confirmPublic(terms,archiveYear,program && partnerOption);
+        if(choice==='local') offer.mode=mode='local';
+        else if(choice==='approve') {
+          if(archiveYear && $('shareYear').checked) terms.year=archiveYear;
+          if(program && partnerOption && $('sharePartner').checked) terms.partner=partnerOption;
+          offer.confirmed=terms;
+          offer.request_id=crypto.randomUUID().replaceAll('-','');
+        } else return;
+        }
       }
       started=true;
-      begin({...offer,employment:$('employment').value.trim(),location:$('location').value.trim()});
+      begin({...offer,programName:message && programTerms?.program,engine:message?engine:'Manual entry',employment:$('employment').value.trim(),location:$('location').value.trim()});
       const start=performance.now();
       function tick() {
         const seconds=Math.floor((performance.now()-start)/1000);
@@ -501,32 +818,94 @@ function init() {
       }
       tick(); timer=setInterval(tick,1000);
       const controller=new AbortController();
+      $('stop').hidden=false;
+      $('stop').onclick=()=>{ cancelled=true; controller.abort(); };
       deadline=setTimeout(()=>controller.abort(),55000);
       const response=await post('/investigate',offer,'application/json',controller.signal);
       if(!response.ok) {
-        failure=({403:'Live mode unavailable.',413:'Offer text is too large.',422:'Check the public terms, domain and reference.',
-          429:'Another investigation is running.'})[response.status] || failure;
+        rejected=[403,409,413,422,429,503].includes(response.status);
+        failure=({403:'Live research unavailable or execution budget exhausted.',409:'Duplicate or unresolved submission blocked. Do not repeat it.',503:'Usage tracking unavailable.',413:'Offer text is too large.',422:'Check the public terms, domain and reference.',
+          429:'Investigation or rate limit reached.'})[response.status] || failure;
+        if(response.status===503 && response.json) {
+          const detail=await response.json();
+          if(Object.hasOwn(ledgerErrors,detail.reason)) failure=ledgerErrors[detail.reason];
+        }
+        if(response.status===403) {liveAvailable=false; availability='budget'; showCapacity(null);}
         throw Error();
       }
       if(!response.headers.get('content-type')?.startsWith('text/event-stream')) throw Error();
       const report=await readEvents(response.body,mode,activity);
-      tick(); finishSteps(true); render(report);
-      $('phase').textContent=report.evidence.some(i=>i.state==='unavailable')?'Partial results':'Investigation complete';
+      if(report.mode==='local' && availability==='budget'){
+        if(!report.heuristic_points) report.headline='Local assessment · Research budget exhausted';
+        report.inputNotes=[...(report.inputNotes || []),'External checks did not run. The execution budget is exhausted. '+capacity];
+        report.budgetBlocked=true;
+      }
+      if(report.usage) showCapacity(report.usage);
+      if(report.accounting_error) {
+        liveAvailable=false; availability=report.accounting_error; showCapacity(null);
+      }
+      if(report.usage?.remaining===0) {liveAvailable=false; availability=report.usage.reserved?'reserved':'budget';}
+      if($('sender').value.trim() && !domain) report.inputNotes=[...(report.inputNotes || []),'Sender domain omitted because its format was invalid.'];
+      if(noSubject && liveAvailable) report.inputNotes=[...(report.inputNotes || []),'No public subject was available. Add a public organization or program to research it.'];
+      $('eyebrow').textContent=sourceLabel(report);
+      if(report.budgetBlocked) $('phaseNote').textContent='Execution limit reached · Local checks only';
+      else if(hosted) $('phaseNote').textContent='Rules only · No provider calls';
+      else if(report.local_only) $('phaseNote').textContent='Limited coverage · No usable public checks.';
+      if(report.accounting_error) $('phaseNote').textContent=usageLines(report)[0];
+      else if(report.usage) $('phaseNote').textContent=capacityText(report.usage)+' · Credits unconfirmed';
+      tick(); finishSteps(true,report.providers);
+      for(const step of report.trace || []) {
+        const card=attemptNodes.get(step.attempt);
+        if(card && step.status==='valid response') {
+          card.append(node('p',(step.returned ?? 0)+' returned · '+(step.relevant ?? 0)+' relevant · '+(step.findings ?? 0)+' findings'));
+          card.className=step.outcome==='evidence'?'checked':step.outcome==='contradiction'?'contradicted':'unverified';
+        }
+        if(card) card.querySelector('summary').textContent='#'+step.attempt+' '+providers[step.provider][1]+
+          ' · '+(step.outcome || step.phase || step.status).replaceAll('_',' ');
+      }
+      for(const [id,state] of Object.entries(report.diagnostics || {})) {
+        if(!Object.hasOwn(providers,id)) continue;
+        const step=$(id);
+        step.querySelector('div').append(node('small',state.replaceAll('_',' '),'why'));
+        const attempts=(report.trace || []).filter(call=>call.provider===id);
+        const valid=attempts.filter(call=>call.status==='valid response').length;
+        if(valid && valid<attempts.length) {
+          step.className='step warn';
+          step.querySelector('.status').textContent=valid+'/'+attempts.length+' valid';
+        } else if(state.includes('contradiction')) {
+          step.className='step conflict';
+          step.querySelector('.status').textContent='Conflict';
+        } else if(state.includes('inconclusive') && !state.includes('evidence')) {
+          step.className='step warn';
+          step.querySelector('.status').textContent='Inconclusive';
+        } else if(state.startsWith('skipped')) step.className='step skipped';
+      }
+      render(report);
+      $('phase').textContent=hosted?'Text analysis complete':report.mode==='local'?'Local analysis complete':
+        report.evidence.some(i=>i.state==='unavailable')?'Partial results':'Investigation complete';
     } catch {
       if(!started) return notice('Unable to prepare a public preview. No investigation started.');
       finishSteps(false); $('phase').textContent='Interrupted';
       $('summary').replaceChildren(node('h2','No final assessment'));
       $('title').textContent='Investigation interrupted';
       $('actions').hidden=false;
-      notice(failure+(mode==='live'?' A provider call may have completed. Do not repeat automatically.':' Check the local server.'));
+      notice((cancelled?'Investigation cancelled.':failure)+
+        (mode==='live' && !rejected?' A provider call may have completed. Do not repeat.':''));
+      if(mode==='live') {
+        const local=node('button','Analyze locally');
+        local.onclick=()=>{reset(false); mode='local'; $('details').requestSubmit();};
+        $('summary').append(local);
+      }
       $('error').scrollIntoView({block:'center'});
     } finally {
+      $('stop').hidden=true; $('stop').onclick=null;
       clearTimeout(deadline); clearInterval(timer); $('results').classList.remove('running');
-      busy=false; select(mode);
+      busy=false; select();
     }
   };
   reset(true);
-  fetch('/health',{credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(5000)})
+  $('workspace').hidden=true;
+  fetch('/health',{credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(hosted?60000:5000)})
     .then(response=>response.json()).then(data=>{
       if(!data.ready) throw Error();
       for(const [id,values] of [['companies',data.companies],['roles',data.roles]]) {
@@ -534,10 +913,17 @@ function init() {
         for (const value of values) list.append(new Option(value,value));
         document.body.append(list);
       }
+      availability=data.availability || 'configuration';
       ready=true; vision=data.ocr===true; liveAvailable=data.live_available===true;
-      if(!vision) $('ocrNote').textContent='Vision unavailable. Paste the text or enter details manually.';
-      $('connection').textContent='Local server connected'; $('connection').className='online';
-      select(mode);
-    }).catch(()=>{ $('connection').textContent='Offline'; notice('Cannot reach OfferCheck. Start the local server and reload.'); });
+      caseLimit=data.execution_limit || 10; showCapacity(data.usage);
+      samples=data.samples || {};
+      for(const key of Object.keys(samples)) $('scenario').append(new Option(key,key));
+      pdf=data.pdf===true;
+      fileNote=[vision?'PNG / JPEG':'',pdf?'Text PDF · 12 pages':''].filter(Boolean).join(' · ');
+      fileNote=fileNote?'Local macOS · '+fileNote+' · 5 MiB max':'Readers unavailable. Paste text or enter details manually.';
+      $('ocrNote').textContent=fileNote;
+      $('connection').textContent=hosted?'Hosted rules':'Local server connected'; $('connection').className='online';
+      select();
+    }).catch(()=>{ $('connection').textContent='Offline'; notice(hosted?'Service unavailable. Wait a moment and reload.':'Cannot reach OfferCheck. Start the local server and reload.'); });
 }
 if(typeof document!=='undefined') init();

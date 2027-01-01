@@ -7,8 +7,10 @@ from html.parser import HTMLParser
 from offercheck.api import create_app
 
 
-async def request(path, payload=None, *, app=None, mime=b"application/json"):
-    headers = [(b"host", b"127.0.0.1:8000")]
+async def request(path, payload=None, *, app=None, mime=b"application/json", host=b"127.0.0.1:8000", origin=None):
+    headers = [(b"host", host)]
+    if origin:
+        headers.append((b"origin",origin))
     data = b""
     if payload is not None:
         headers.extend([(b"content-type", mime), (b"x-offercheck", b"1")])
@@ -23,7 +25,7 @@ async def request(path, payload=None, *, app=None, mime=b"application/json"):
     async def send(packet):
         packets.append(packet)
 
-    server = app or create_app()
+    server = app or create_app(fixtures=True)
     await asyncio.wait_for(server(scope, inbox.get, send), 4)
     return (packets[0]["status"], dict(packets[0]["headers"]),
             b"".join(p.get("body", b"") for p in packets).decode())
@@ -39,6 +41,8 @@ class Markup(HTMLParser):
         for key, value in attrs:
             if key == "id":
                 self.ids.append(value)
+            if key == "href" and value in ("#how", "#research", "#privacy", "#faq", "#workspace"):
+                continue
             if key in ("href", "src"):
                 self.assets.append(value)
             if key.startswith("on") or key == "name" and tag in ("input", "textarea"):
@@ -110,7 +114,7 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(headers[b"cache-control"], b"no-store")
         self.assertNotIn("private-marker", body)
         report = json.loads(body.strip().split("\n")[-1][6:])
-        self.assertEqual(report["heuristic_points"], 65)
+        self.assertEqual(report["heuristic_points"], 90)
         self.assertEqual(report["mode"], "synthetic")
         self.assertEqual({i["check"] for i in report["evidence"]},
                          {"sender", "message", "employer", "registry", "vacancy_search",
@@ -119,4 +123,5 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     # Pipe an in-process response to the JS tests. No files or server sockets.
-    print(asyncio.run(request("/investigate", SAMPLE))[2], end="")
+    print(json.dumps([asyncio.run(request("/investigate", dict(SAMPLE,mode=mode)))[2]
+                      for mode in ("synthetic","local")]), end="")
