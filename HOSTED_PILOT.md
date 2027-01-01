@@ -8,34 +8,44 @@ These instructions apply only to a separately approved pilot service. Keep the s
 2. [Render Free](https://render.com/docs/free) permits one active free database per workspace. It expires after 30 days. Check the actual expiry in the dashboard. This is a short pilot. Stop and reconcile before expiry. Never replace an expired ledger to restore capacity.
 3. The reported 450-credit balance and disabled paid overages do not establish the expiry or auto-refill policy. Do not use the tentative January 5 date as a confirmed expiry. Plan independent limits for execution attempts, anonymous trial attempts and invitation attempts. An execution is not a credit. Include discovery, failed calls and worst-case route costs in the operator's free allocation review. The app does not query a billing API. The billing flag below is an operator attestation, not automatic verification.
 
-## Database setup after approval
+## One-time database setup on the Mac
 
-1. Use **offercheck-db → Info** in Singapore. Do not create a second database. Confirm PostgreSQL 18.7 and the reported 2027-02-01 expiry. Copy only the non-secret **Database** name, which can differ from the service name. Leave public inbound blocked until a separate networking change is authorized.
-2. Use the [external hostname](https://render.com/docs/postgresql-creating-connecting) for certificate verification. Render internal certificates are self-signed. After explicit authorization, under **Info → Networking** allow only the operator’s temporary public IP as a /32 for setup. Later add only the pilot service’s [Connect → Outbound ranges](https://render.com/docs/outbound-ip-addresses). Never add a worldwide rule. If creating the web service first, leave both research switches off. Remove the temporary operator IP after setup. Ranges are shared within a region. Never disable TLS verification.
-3. Use a trusted database client with a verified external TLS connection to the dedicated database as owner. Enter credentials only in the client's protected connection settings. Do not put them in SQL, chat, command arguments, a terminal prompt, logs or files. Verify the target with the following read-only query. Stop if the database name is unexpected, TLS is false, or the schema or runtime role already exists. Preserve any existing ledger and signing key.
+Use the existing **offercheck-db**, Singapore, PostgreSQL 18.7, database **offercheck_2uq9**, reported expiry February 1, 2027. Keep inbound access blocked until setup. Never point this procedure at the submitted service or another database. No other database client is required.
 
-```sql
-SELECT current_database(), ssl,
-       to_regnamespace('offercheck') IS NOT NULL AS schema_exists,
-       to_regrole('offercheck_runtime') IS NOT NULL AS role_exists
-FROM pg_stat_ssl WHERE pid = pg_backend_pid();
-```
+1. **Completed locally.** The operator confirmed PASS for the disposable initialization rehearsal. There is no need to repeat it unless the setup code changes. To reproduce it in Terminal, use the following command. It uses the installed Homebrew PostgreSQL 18 and project Psycopg, creates a private Unix-socket cluster, and checks the new migration wrapper, duplicate refusal, SCRAM password login and disabled policy. It never connects to Render.
 
-   Execute [pilot.sql](backend/pilot.sql) once, then [pilot-role.sql](backend/pilot-role.sql), stopping on error. If the database name differs from `offercheck`, in the secured client only, replace the two occurrences of `ON DATABASE offercheck` with `ON DATABASE "actual_database_name"` using the verified name. Keep the schema name `offercheck` unchanged. The scripts are for a fresh, dedicated database only. They restrict public schema creation and temporary tables. Never run against a shared or existing database.
-4. In the client's secure role editor set a random password for `offercheck_runtime` and enable login. Do not grant it membership in any other role. Keep all other role privileges off. If role administration is unavailable, stop. Never use the owner URL for the app. The ID-only update grant enables the row lock. The ID constraint fixes the sole policy row at 1.
-5. Generate a random 32-byte signing key in a secure secret manager, encoded as 64 lowercase hexadecimal characters. Obtain the SHA-256 digest of the **ASCII hex string** without a newline using an approved offline tool. Only the digest goes into the database. Keep the key stable. A mismatch disables access.
-6. Initialize the disabled policy in the same secured SQL client. Replace the two placeholders with a UTC stop time ending in +00 and the **digest only**. Stop at least 48 hours before database expiry. This example limits the pilot to seven days, 20 executions and zero anonymous capacity pending approval. Reduce the ceiling if required by the free allocation.
+   ```sh
+   cd /Users/adit/Developer/Quackathon/OfferCheck/post-submission
+   env -i PATH=/opt/homebrew/opt/postgresql@18/bin:/usr/bin:/bin .venv/bin/python -I -B backend/postgres_integration.py --rehearse-setup
+   ```
 
-```sql
-INSERT INTO offercheck.policy(id,ceiling,trial,enabled,expires,key_tag)
-VALUES (1,20,0,0,EXTRACT(EPOCH FROM LEAST(
-    CAST('<UTC stop time>' AS timestamptz),now()+interval '7 days'))::bigint,
-    '<64 lowercase hex digest>');
-```
+   The rehearsal is separate from the five successful concurrency and restart runs. It does not connect to Render or validate external TLS.
+
+2. Use your existing secure password manager to generate and save **two independent values**. Make the runtime password 32–128 random characters from letters, digits, hyphens and underscores. Make the signing key 64 random lowercase hexadecimal characters (32 bytes). Keep both stable. These are the only two secrets needed later on the web service. Never use an online generator. Keep owner credentials separate.
+
+3. Launch the local [setup window](backend/init_pilot.py) from the same directory. Do not use terminal recording or screen sharing. This command contains no credentials.
+
+   ```sh
+   env -i PATH=/usr/bin:/bin .venv/bin/python -I -B backend/init_pilot.py
+   ```
+
+4. When ready to initialize, in **Render → offercheck-db → Info → Networking**, add only the Mac’s current public IPv4 address followed by `/32` and save. Use the dashboard's current IP option if available. Never use a private LAN address, a shared broad range or `0.0.0.0/0`. If you cannot identify a stable public address, stop. The [external endpoint](https://render.com/docs/postgresql-creating-connecting) supports certificate verification. Render’s internal self-signed endpoint does not support verify-full.
+
+5. In **Info → Connections**, confirm the Database field is `offercheck_2uq9`. Enter the external hostname alone in the local window. It is the part after `@` and before the port or slash in the External Database URL, ending in `.singapore-postgres.render.com`. Do not paste the whole URL. Enter the owner username and password from Render, then the saved runtime password and signing key. Use only the masked fields, preferably password manager autofill. Do not place credentials in shell commands, SQL, files, chat or screenshots.
+
+6. Select **Initialize disabled pilot** once. Close the window after the result. **Remove the temporary /32 and save immediately, even on failure.** Confirm external access is blocked again. The assistant never needs the input values. Only share the fixed PASS or failure text.
+
+The initializer requires verified TLS, PostgreSQL 18, the matching owner and empty target. It applies [pilot.sql](backend/pilot.sql) and [pilot-role.sql](backend/pilot-role.sql) in a single transaction using the confirmed database name. It calculates the signing-key digest locally and uses libpq to create the SCRAM verifier locally. Plaintext passwords never become SQL. The disabled policy starts with **20 global executions, zero anonymous executions and enabled=0**. It expires at the earlier of seven days from initialization and January 29, 2027 at 00:00 UTC. No provider is contacted.
+
+**PASS** requires a second, read-only connection as `offercheck_runtime` to verify TLS, grants and the disabled policy. If the outcome is uncertain, never repeat initialization or recreate the role. Use **Verify only** with the external hostname, runtime password and signing key, leaving both owner fields blank. Temporarily allow the operator /32 only for that check, then remove it again. On a mismatch, preserve the ledger and investigate. Do not grant admin permissions to the web service or disable TLS verification.
 
 ## Separate Render web service
 
-The separate [pilot blueprint](render.pilot.yaml) declares only a free web service with research off and no secrets. Use **New → Web Service**, the approved development revision, same region, Python 3, root blank, Free compute, auto-deploy off, health check `/health`. Do not point the submitted service to this branch. Use a fresh project environment on CPython 3.13 Linux x86-64. The driver lock also allows the CPython 3.13 macOS arm64 test wheel.
+The separate [pilot blueprint](render.pilot.yaml) declares only a free web service with research off and no secrets. After separate push and deployment approval, use **New → Web Service**, name **offercheck-research-pilot**, branch `post-submission/phase-2` at the approved revision, region **Singapore**, Python 3, root blank, Free compute, auto-deploy off, health check `/health`. Do not point the submitted service to this branch. Use a fresh project environment on CPython 3.13 Linux x86-64. The driver lock also allows the CPython 3.13 macOS arm64 test wheel.
+
+For the first deploy set only the non-secret variables in [render.pilot.yaml](render.pilot.yaml), including `HOSTED_RESEARCH=off` and `FREE_ONLY_CONFIRMED=no`. Leave database secrets and provider credentials unset. Confirm rules-only operation first.
+
+Once the pilot exists, open **offercheck-research-pilot → Connect → Outbound**. Copy all [outbound CIDRs](https://render.com/docs/outbound-ip-addresses) for that service. Under **offercheck-db → Info → Networking**, allow those CIDRs only and save. These ranges are shared by services in the region. Keep the dedicated role, password and verified TLS in place. If no ranges are listed, keep access blocked and stop. Leave the submitted service and its monitoring untouched.
 
 Build command after dependency approval and review
 
@@ -59,10 +69,10 @@ Set these under the **pilot web service → Environment**. Use secret values onl
 | HOSTED_RESEARCH | off |
 | FREE_ONLY_CONFIRMED | no |
 | PILOT_DATABASE_HOST | External PostgreSQL hostname only, without scheme, port, path or credentials. The backend fixes runtime role offercheck_runtime and port 5432. It requires verify-full and the system CA bundle. |
-| PILOT_DATABASE_NAME | Exact Database field from Info. Defaults to offercheck. Use the same name as in the role grants. |
-| PILOT_DATABASE_PASSWORD | Runtime role password entered directly as a Render secret. Never use the owner password. |
+| PILOT_DATABASE_NAME | `offercheck_2uq9` (required for this pilot). |
+| PILOT_DATABASE_PASSWORD | Saved runtime password from step 2 entered directly as a Render secret. Never use the owner password. |
 | CREDITS_EXPIRE_AT | Leave unset until the operator verifies expiration with Produck. Set to a conservative UTC cutoff in Unix seconds before credit expiry. Required only for live mode. |
-| VISITOR_SIGNING_KEY | Stable secret from setup step 5 |
+| VISITOR_SIGNING_KEY | Stable signing key from step 2. Use the original value, not its digest. |
 | GLOBAL_EXECUTIONS | 20 in this example. The lower of this value and the database ceiling applies. |
 | CASE_EXECUTIONS | 5 in this example, range 1–12 |
 | INVITE_EXECUTIONS | 10 in this example, lifetime allowance per code |
@@ -74,7 +84,7 @@ Render supplies PORT and RENDER_EXTERNAL_HOSTNAME. The existing backend requires
 
 ## Staged validation and stop procedure
 
-- Before any provider activity, validate both driver platforms in approved isolated project environments. Install the additional lock only after package review. Use the build checks above and run the command below from the isolated checkout with an approved PostgreSQL installation on PATH. It starts a fresh private Unix-socket cluster with no TCP listener or account credentials. It exercises the actual migration, runtime grants, concurrent admissions, transaction rollback, cancellation, global cap, unresolved dispatches, emergency pause and a physical database restart. Missing tools are a failed prerequisite. The offline SQLite fixture cannot substitute for this test.
+- Local PostgreSQL 18.7 passed five operator-run ledger tests. The pilot build checks the Linux driver separately. To repeat the original local concurrency suite, use the following commands. Install the additional lock only after package review. Use the build checks above and run the command below from the isolated checkout with an approved PostgreSQL installation on PATH. It starts a fresh private Unix-socket cluster with no TCP listener or account credentials. It exercises the actual migration, runtime grants, concurrent admissions, transaction rollback, cancellation, global cap, unresolved dispatches, emergency pause and a physical database restart. Missing tools are a failed prerequisite. The offline SQLite fixture cannot substitute for this test.
 
 ```sh
 for n in 1 2 3 4 5; do
@@ -83,7 +93,12 @@ done
 ```
 
 - On the Homebrew Mac, expect three PASS lines on each run and restart counters of visitor 3, global 4, reserved 0. Each run creates its own temporary cluster. Never point the test at Render or the local service.
-- Initially deploy with research **off**, billing **no** and no provider key. Confirm the rules-only experience. For the database-only check enter the runtime host, database name, password, signing key and quota settings in the pilot service Environment, set HOSTED_RESEARCH to **check**, and save and redeploy only if authorized. Expect `availability=database_checked`, `live_available=false` and `pilot=false` in /health. The startup probe checks the policy lock and counts. It cannot authorize a provider call, even if the database gate is accidentally enabled. A failed probe stays in rules mode. This check does not validate database writes or paid-service controls.
+- For the database-only check set PILOT_DATABASE_HOST, PILOT_DATABASE_NAME, PILOT_DATABASE_PASSWORD and VISITOR_SIGNING_KEY in the pilot Environment. Change HOSTED_RESEARCH to **check**, keep FREE_ONLY_CONFIRMED at **no**, leave PRODUCK_API_KEY unset and save and redeploy only if authorized. Expect `availability=database_checked`, `live_available=false` and `pilot=false` in /health. The startup probe checks the policy lock and counts. It cannot authorize a provider call, even if the database gate is accidentally enabled. A failed probe stays in rules mode. This check does not validate database writes or paid-service controls.
+
+**Stop here until separately authorized.** No live access is needed for setup.
+
+### Future live acceptance
+
 - Keep policy.enabled at 0. Only after confirmed credit expiry, free-only controls and authorization, enter the cutoff and provider credential directly in the pilot Environment and set FREE_ONLY_CONFIRMED to yes and HOSTED_RESEARCH to on. Check the service reports pilot capability. The dashboard requests POST /access on the same origin with an empty JSON object. It should report paused. GET /health never allocates a trial or performs a database or provider check. Missing driver, invalid configuration, a bad signing key, database failure or exhausted limits must leave rules usable.
 - For a separately approved controlled test, keep trial at 0 and issue one invitation. Use an approved synthetic public subject. As database owner enable the gate only for the approved window. Enable anonymous trials only after the test succeeds and a public pilot is authorized. A changed trial ceiling includes earlier anonymous usage.
 

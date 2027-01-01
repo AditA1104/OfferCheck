@@ -33,7 +33,7 @@ def denied(fn,code):
 
 
 @contextmanager
-def server(bindir,work):
+def server(bindir,work,*,rehearsal=False):
     # Trust is confined to a fresh 0700 Unix socket directory. No TCP/IP.
     check(work.stat().st_mode & 0o077 == 0)
     def run(name,*args):
@@ -42,6 +42,9 @@ def server(bindir,work):
             stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE if name=="initdb" else subprocess.DEVNULL)
     run("initdb","-D","data","-U","fixture_owner","-E","UTF8","--no-locale",
         "--auth-host=reject","--auth-local=trust")
+    if rehearsal:
+        hba=work/"data/pg_hba.conf"
+        hba.write_text("local offercheck_2uq9 offercheck_runtime scram-sha-256\n"+hba.read_text())
     # Use the absolute socket path, without interpolating shell arguments into pg_ctl.
     check(len(os.fsencode(work))<90 and "'" not in str(work))
     with (work/"data/postgresql.conf").open("a") as conf:
@@ -161,6 +164,31 @@ def exercise(pg,work,restart):
     print("PASS physical restart, duplicate protection and exact global ceiling")
 
 
+def rehearse(pg,work):
+    """Run the real bootstrap SQL in a separate socket-only test cluster."""
+    from init_pilot import DATABASE, ROLE, Halt, initialize, check_grants
+    def local(user="fixture_owner",database=DATABASE,password=None):
+        return pg.connect(host=str(work),port=5432,dbname=database,user=user,
+                          password=password,connect_timeout=3,options="-c search_path=pg_catalog")
+    with local(database="postgres") as db:
+        db.autocommit=True
+        db.execute(pg.sql.SQL("CREATE DATABASE {}").format(pg.sql.Identifier(DATABASE)))
+    runtime,tag=secrets.token_hex(32),secrets.token_hex(32)
+    with local() as db:
+        initialize(db,pg,runtime,tag)
+    try:
+        with local() as db:
+            initialize(db,pg,runtime,tag)
+    except Halt:
+        pass
+    else:
+        raise AssertionError
+    with local(ROLE,password=runtime) as db:
+        db.execute("SET TRANSACTION READ ONLY")
+        check_grants(db,tag)
+    print("PASS disposable initialization, duplicate refusal, SCRAM login, runtime grants and disabled policy")
+
+
 def main():
     if not sys.flags.isolated or os.geteuid()==0:
         sys.exit("Use an unprivileged project Python with -I -B.")
@@ -170,12 +198,18 @@ def main():
     initdb=shutil.which("initdb",path=path)
     if not initdb or not (Path(initdb).resolve().parent/"pg_ctl").is_file():
         sys.exit("BLOCKED PostgreSQL initdb and pg_ctl are required. No test ran.")
+    if sys.argv[1:] not in ([],["--rehearse-setup"]):
+        sys.exit("Unexpected arguments.")
+    rehearsal=bool(sys.argv[1:])
     pg=validate()
     with tempfile.TemporaryDirectory(prefix=".pg-",dir=HERE.parent) as folder:
         work=Path(folder)
         os.environ["HOME"]=folder
-        with server(Path(initdb).resolve().parent,work) as restart:
-            exercise(pg,work,restart)
+        with server(Path(initdb).resolve().parent,work,rehearsal=rehearsal) as restart:
+            if rehearsal:
+                rehearse(pg,work)
+            else:
+                exercise(pg,work,restart)
 
 
 if __name__=="__main__":
