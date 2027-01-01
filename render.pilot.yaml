@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: offercheck-research-pilot
+    branch: post-submission/phase-2
+    runtime: python
+    plan: free
+    autoDeployTrigger: "off"
+    buildCommand: python -m pip install --only-binary=:all: -r backend/requirements.txt && python -m pip install --only-binary=:all: --require-hashes -r backend/hosted.lock && python -m pip check && python -I -B backend/check_driver.py
+    startCommand: python -m uvicorn offercheck.hosted:create --factory --app-dir backend --host 0.0.0.0 --port $PORT --workers 1 --no-access-log --limit-concurrency 32
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.9"
+      - key: HOSTED_RESEARCH
+        value: "off"
+      - key: FREE_ONLY_CONFIRMED
+        value: "no"
+      - key: GLOBAL_EXECUTIONS
+        value: "20"
+      - key: CASE_EXECUTIONS
+        value: "5"
+      - key: INVITE_EXECUTIONS
+        value: "10"
+      - key: RUNS_PER_MINUTE
+        value: "3"

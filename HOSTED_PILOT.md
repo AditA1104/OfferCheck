@@ -12,43 +12,26 @@ These instructions apply only to a separately approved pilot service. Keep the s
 
 1. In Render choose **New → Postgres**. Choose the pilot workspace and region, database name `offercheck`, a dedicated owner and **Free** compute. Stop if Free is unavailable or payment is required. Record expiry and region. Do not configure an automatic upgrade.
 2. Use the [external hostname](https://render.com/docs/postgresql-creating-connecting) for certificate verification. Render internal certificates are self-signed. Under database **Networking → Access Control**, replace open external access with the operator's temporary setup IP and the pilot service's [Connect → Outbound ranges](https://render.com/docs/outbound-ip-addresses). If creating the web service first, leave both research switches off. Remove the temporary operator IP after setup. Ranges are shared within a region. Never disable TLS verification.
-3. In an approved secure SQL session as the owner, against the new database, run `backend/pilot.sql` once with stop-on-error enabled. The application never runs migrations. The following commands assume psql in the repository root with the correct verified connection already selected. Use a dedicated runtime role and psql's password prompt. If the database does not permit creating this role, stop and leave research off.
+3. Use a trusted database client with a verified external TLS connection to the dedicated database as owner. Enter credentials only in the client's protected connection settings. Do not put them in SQL, chat, command arguments, a terminal prompt, logs or files. Execute [pilot.sql](backend/pilot.sql) once, then [pilot-role.sql](backend/pilot-role.sql), stopping on error. The scripts are for a fresh, dedicated database only. They restrict public schema creation and temporary tables. Never run against a shared or existing database.
+4. In the client's secure role editor set a random password for `offercheck_runtime` and enable login. Do not grant it membership in any other role. Keep all other role privileges off. If role administration is unavailable, stop. Never use the owner URL for the app. The ID-only update grant enables the row lock. The ID constraint fixes the sole policy row at 1.
+5. Generate a random 32-byte signing key in a secure secret manager, encoded as 64 lowercase hexadecimal characters. Obtain the SHA-256 digest of the **ASCII hex string** without a newline using an approved offline tool. Only the digest goes into the database. Keep the key stable. A mismatch disables access.
+6. Initialize the disabled policy in the same secured SQL client. Replace the two placeholders with a UTC stop time ending in +00 and the **digest only**. Stop at least 48 hours before database expiry. This example limits the pilot to seven days, 20 executions and zero anonymous capacity pending approval. Reduce the ceiling if required by the free allocation.
 
 ```sql
-\set ON_ERROR_STOP on
-\i backend/pilot.sql
-CREATE ROLE offercheck_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
-\password offercheck_runtime
-GRANT CONNECT ON DATABASE offercheck TO offercheck_runtime;
-GRANT USAGE ON SCHEMA offercheck TO offercheck_runtime;
-GRANT SELECT ON offercheck.policy TO offercheck_runtime;
-GRANT UPDATE (id) ON offercheck.policy TO offercheck_runtime;
-GRANT SELECT, INSERT ON offercheck.runs, offercheck.calls TO offercheck_runtime;
-GRANT UPDATE (active, held) ON offercheck.runs TO offercheck_runtime;
-GRANT UPDATE (done) ON offercheck.calls TO offercheck_runtime;
-```
-
-The ID-only grant permits SELECT FOR UPDATE. A constraint fixes the policy ID at 1. The runtime role cannot change the ceilings, enable the pilot or delete history.
-
-4. Generate a random 32-byte signing key in a secure secret manager, encoded as 64 lowercase hexadecimal characters. Compute the SHA-256 digest of the **ASCII hex string** without a newline using an approved offline tool. Only the digest goes into the database. Keep the key stable. A mismatch disables access.
-5. Initialize one disabled policy. The example permits 20 total executions including at most 10 anonymous executions, for at most seven days. Adjust the numbers to the approved allocation. The expiry prompt expects a UTC timestamp ending in +00, at least 48 hours before database expiry.
-
-```sql
-\prompt 'Signing key digest (hex) ' tag
-\prompt 'Stop time (UTC) ' stop_at
 INSERT INTO offercheck.policy(id,ceiling,trial,enabled,expires,key_tag)
-VALUES (1,20,10,0,EXTRACT(EPOCH FROM LEAST(:'stop_at'::timestamptz,
-        now()+interval '7 days'))::bigint, :'tag');
+VALUES (1,20,0,0,EXTRACT(EPOCH FROM LEAST(
+    CAST('<UTC stop time>' AS timestamptz),now()+interval '7 days'))::bigint,
+    '<64 lowercase hex digest>');
 ```
 
 ## Separate Render web service
 
-Use **New → Web Service**, the approved development revision, same region, Python 3, root blank, Free compute, auto-deploy off, health check `/health`. Do not point the submitted service to this branch. Use a fresh project environment on CPython 3.13 Linux x86-64. The driver lock is specific to that platform.
+The separate [pilot blueprint](render.pilot.yaml) declares only a free web service with research off and no secrets. Use **New → Web Service**, the approved development revision, same region, Python 3, root blank, Free compute, auto-deploy off, health check `/health`. Do not point the submitted service to this branch. Use a fresh project environment on CPython 3.13 Linux x86-64. The driver lock also allows the CPython 3.13 macOS arm64 test wheel.
 
 Build command after dependency approval and review
 
 ```sh
-python -m pip install --only-binary=:all: -r backend/requirements.txt && python -m pip install --only-binary=:all: --require-hashes -r backend/hosted.lock && python -m pip check && python -c "import psycopg; assert psycopg.__version__ == '3.3.3' and psycopg.pq.__impl__ == 'binary'"
+python -m pip install --only-binary=:all: -r backend/requirements.txt && python -m pip install --only-binary=:all: --require-hashes -r backend/hosted.lock && python -m pip check && python -I -B backend/check_driver.py
 ```
 
 The additional lock pins the [Psycopg wheel](https://pypi.org/project/psycopg/3.3.3/#files), [binary implementation](https://pypi.org/project/psycopg-binary/3.3.3/#files) and [typing extensions](https://pypi.org/project/typing-extensions/4.16.0/#files). Check release advisories and wheel metadata before installation. Do not bypass a failed hash or dependency check. The original application requirements are separate from the driver lock. Never install Linux binaries in the local Mac environment.
@@ -66,7 +49,9 @@ Set these under the **pilot web service → Environment**. Use secret values onl
 | PYTHON_VERSION | 3.13.9 |
 | HOSTED_RESEARCH | off |
 | FREE_ONLY_CONFIRMED | no |
-| PILOT_DATABASE_URL | Dedicated runtime role's external PostgreSQL URI, URL-encoded credentials, port 5432, path /offercheck, no query or fragment. Use the full dpg-….*-postgres.render.com hostname shown by Render. The backend requires verify-full with the system CA bundle. |
+| PILOT_DATABASE_HOST | External PostgreSQL hostname only, without scheme, port, path or credentials. The backend fixes database offercheck, runtime role offercheck_runtime and port 5432. It requires verify-full and the system CA bundle. |
+| PILOT_DATABASE_PASSWORD | Runtime role password entered directly as a Render secret. Never use the owner password. |
+| CREDITS_EXPIRE_AT | Leave unset until the operator verifies expiration with Produck. Set to a conservative UTC cutoff in Unix seconds before credit expiry. Required only for live mode. |
 | VISITOR_SIGNING_KEY | Stable secret from setup step 4 |
 | GLOBAL_EXECUTIONS | 20 in this example. The lower of this value and the database ceiling applies. |
 | CASE_EXECUTIONS | 5 in this example, range 1–12 |
@@ -79,8 +64,14 @@ Render supplies PORT and RENDER_EXTERNAL_HOSTNAME. The existing backend requires
 
 ## Staged validation and stop procedure
 
-- Before any provider activity, verify the driver import and schema on an isolated PostgreSQL fixture. Test simultaneous admissions from distinct connections, row locking, interrupted commits and cold restarts. The offline SQLite adapter tests the accounting logic, not PostgreSQL transport or locking.
-- Keep policy.enabled at 0. Only after confirmed free-only controls and authorization, set FREE_ONLY_CONFIRMED to yes and HOSTED_RESEARCH to on. Check the service reports pilot capability. The dashboard requests POST /access on the same origin with an empty JSON object. It should report paused. GET /health never allocates a trial or performs a database or provider check. Missing driver, invalid configuration, a bad signing key, database failure or exhausted limits must leave rules usable.
+- Before any provider activity, validate both driver platforms in approved isolated project environments. Install the additional lock only after package review. Use the build checks above and run the command below from the isolated checkout with an approved PostgreSQL installation on PATH. It starts a fresh private Unix-socket cluster with no TCP listener or account credentials. It exercises the actual migration, runtime grants, concurrent admissions, transaction rollback, cancellation, global cap, unresolved dispatches, emergency pause and a physical database restart. Missing tools are a failed prerequisite. The offline SQLite fixture cannot substitute for this test.
+
+```sh
+env -i PATH="$PATH" .venv/bin/python -I -B backend/postgres_integration.py
+```
+
+- Initially deploy with research **off**, billing **no** and no provider key. Confirm the rules-only experience. For the database-only check enter the runtime host, password, signing key and quota settings in the pilot service Environment, set HOSTED_RESEARCH to **check**, and save and redeploy only if authorized. Expect `availability=database_checked`, `live_available=false` and `pilot=false` in /health. The startup probe checks the policy lock and counts. It cannot authorize a provider call, even if the database gate is accidentally enabled. A failed probe stays in rules mode. This check does not validate database writes or paid-service controls.
+- Keep policy.enabled at 0. Only after confirmed credit expiry, free-only controls and authorization, enter the cutoff and provider credential directly in the pilot Environment and set FREE_ONLY_CONFIRMED to yes and HOSTED_RESEARCH to on. Check the service reports pilot capability. The dashboard requests POST /access on the same origin with an empty JSON object. It should report paused. GET /health never allocates a trial or performs a database or provider check. Missing driver, invalid configuration, a bad signing key, database failure or exhausted limits must leave rules usable.
 - For a separately approved controlled test, keep trial at 0 and issue one invitation. Use an approved synthetic public subject. As database owner enable the gate only for the approved window. Enable anonymous trials only after the test succeeds and a public pilot is authorized. A changed trial ceiling includes earlier anonymous usage.
 
 ```sql
@@ -104,3 +95,8 @@ FROM offercheck.runs;
 The gate blocks new admissions and subsequent search and execution authorizations. Already authorized requests can finish. Also set HOSTED_RESEARCH to off and FREE_ONLY_CONFIRMED to no. If database access fails, keep research disabled. Never erase or refund unresolved entries, restart with a fresh budget or rotate the signing key as a recovery shortcut. Reconcile any crash holds separately before considering reactivation.
 
 Only pseudonymous keyed digests, provider names, stages, timestamps and accounting counters enter the application tables. No raw invite codes, messages, sender details, IP addresses, public queries or provider bodies are stored there. Hosting infrastructure may retain operational metadata. Retire the isolated pilot after reconciliation under the approved retention policy.
+
+
+## Rollback
+
+First pause the database gate, then turn the pilot flags off. Preserve outstanding holds and all accounting rows. Use the pilot service Events page to roll back to its previous verified **rules-only** deploy, or suspend the pilot if none exists. Confirm that /health reports live_available=false and pilot=false. Leave the submitted service at 49bb5f9. A code rollback must never restore an old quota snapshot.

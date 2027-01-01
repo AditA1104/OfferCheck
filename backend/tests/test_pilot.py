@@ -1,7 +1,9 @@
 """Offline dialect fixture. This exercises the real accounting statements except the PG row lock."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+import asyncio
 import hashlib
+import time
 import json
 from pathlib import Path
 import secrets
@@ -152,6 +154,56 @@ class Cases(unittest.IsolatedAsyncioTestCase):
         result=await Investigation(Demo(),lambda e:None,budget=2).run("Microsoft","Software Engineer")
         self.assertEqual([t["provider"] for t in result["trace"]],["exa","firecrawl"])
 
+    async def test_cancel_during_commit(self):
+        from offercheck.api import admit,Offer
+        visitor,_=self.pilot.anonymous()
+        entered=threading.Event()
+        resume=threading.Event()
+        begin=visitor.begin
+        def slow(*args):
+            permit=begin(*args)
+            entered.set()
+            resume.wait(2)
+            return permit
+        visitor.begin=slow
+        offer=Offer(company="Studio",request_id="a"*32,approved_limit=2)
+        task=asyncio.create_task(admit(visitor,offer,{"company":"Studio"}))
+        self.assertTrue(await asyncio.to_thread(entered.wait,2))
+        task.cancel()
+        resume.set()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual(self.store.db.execute("SELECT held,active FROM runs").fetchone(),(0,0))
+
+    def test_operator_and_credit_expiry(self):
+        self.pilot.cutoff=1001
+        visitor,_=self.pilot.anonymous()
+        permit=visitor.begin("one",{"company":"Studio"},1)
+        self.store.now=1001
+        for stage in ("initialize","notifications/initialized","search","execute"):
+            with self.assertRaises(Denied):
+                permit.dispatch("exa",stage,"fixture")
+        self.assertEqual(permit.finish()["attempts"],0)
+        self.assertEqual(visitor.status()["availability"],"paused")
+
+    async def test_database_only_startup(self):
+        from offercheck.hosted import create
+        host=b"pilot.onrender.com"
+        with patch("offercheck.hosted.os") as runtime, patch("offercheck.mcp.configured") as configured, \
+                patch("offercheck.pilot.postgres",return_value=self.store.connect):
+            runtime.environ=dict(RENDER_EXTERNAL_HOSTNAME=host.decode(),HOSTED_RESEARCH="check",
+                VISITOR_SIGNING_KEY=self.pilot.key.hex(),CASE_EXECUTIONS="5",GLOBAL_EXECUTIONS="10",
+                INVITE_EXECUTIONS="6",PILOT_DATABASE_HOST="fixture",PILOT_DATABASE_PASSWORD=secrets.token_hex())
+            for down,reason in ((False,"database_checked"),(True,"ledger_persistence")):
+                self.store.down=down
+                app=create()
+                state=json.loads((await request("/health",app=app,host=host))[2])
+                self.assertFalse(state["pilot"] or state["live_available"])
+                self.assertEqual(state["availability"],reason)
+                self.assertEqual((await request("/investigate",dict(SAMPLE,mode="live"),app=app,
+                    host=host,origin=b"https://"+host))[0],403)
+            configured.assert_not_called()
+
     async def test_factory_billing_gate(self):
         from offercheck.hosted import create
         host=b"pilot.onrender.com"
@@ -163,7 +215,8 @@ class Cases(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(info["availability"],"billing")
             self.assertFalse(info["pilot"])
             runtime.environ.update(FREE_ONLY_CONFIRMED="yes",VISITOR_SIGNING_KEY=self.pilot.key.hex(),
-                CASE_EXECUTIONS="5",GLOBAL_EXECUTIONS="10",INVITE_EXECUTIONS="6",PILOT_DATABASE_URL="fixture")
+                CASE_EXECUTIONS="5",GLOBAL_EXECUTIONS="10",INVITE_EXECUTIONS="6",PILOT_DATABASE_HOST="fixture",PILOT_DATABASE_PASSWORD=secrets.token_hex(16),
+                CREDITS_EXPIRE_AT=str(int(time.time())+600))
             configured.return_value=True
             with patch("offercheck.pilot.postgres",return_value=self.store.connect):
                 app=create()

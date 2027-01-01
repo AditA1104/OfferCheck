@@ -14,3 +14,6 @@ dist/
 
 .offercheck-usage/
 .offercheck-browser-*/
+
+# Disposable, socket-only PostgreSQL integration fixture
+.pg-*/

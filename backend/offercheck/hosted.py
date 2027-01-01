@@ -1,6 +1,7 @@
 """Hosted rules with an optional, explicitly configured research pilot."""
 import os
 import re
+import sqlite3
 
 from .api import create_app
 from .pilot import configure
@@ -13,7 +14,17 @@ def create():
         raise ValueError("Expected the Render service hostname")
     pilot=configure(os.environ)
     reason="configuration"
-    if os.environ.get("HOSTED_RESEARCH")=="on":
+    if os.environ.get("HOSTED_RESEARCH")=="check":
+        # Startup only. Never expose pilot endpoints or require a provider key in check mode.
+        reason="setup"
+        if pilot:
+            try:
+                pilot.anonymous()[0].status()
+                reason="database_checked"
+            except sqlite3.Error:
+                reason="ledger_persistence"
+        pilot=None
+    elif os.environ.get("HOSTED_RESEARCH")=="on":
         reason="billing" if os.environ.get("FREE_ONLY_CONFIRMED")!="yes" else "setup"
     return create_app(hosted_host=host,pilot=pilot,limits=Limits(concurrency=3),
                       pilot_reason="access" if pilot else reason)

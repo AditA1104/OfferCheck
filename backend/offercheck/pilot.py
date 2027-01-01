@@ -7,47 +7,61 @@ import re
 import secrets
 import sqlite3
 import threading
-from urllib.parse import urlsplit
+import time
 
 from .usage import Denied, Limits, Permit
 
 COOKIE = "__Host-offercheck"
 
 
-def postgres(url):
+def postgres(host,password):
+    # Fixed role/database and discrete parameters prevent connection-string overrides.
+    if (not re.fullmatch(r"dpg-[a-z0-9-]+\.[a-z0-9-]+-postgres\.render\.com",host)
+            or not password):
+        raise ValueError
     import psycopg
-    target = urlsplit(url)
-    if (target.scheme not in ("postgres", "postgresql") or target.query or target.fragment
-            or not re.fullmatch(r"dpg-[a-z0-9-]+\.[a-z0-9-]+-postgres\.render\.com", target.hostname or "")
-            or target.port not in (None, 5432) or not target.password):
+    if psycopg.__version__!="3.3.3" or psycopg.pq.__impl__!="binary":
         raise ValueError
     def connect():
-        return psycopg.connect(url, sslmode="verify-full", sslrootcert="/etc/ssl/certs/ca-certificates.crt",
-            connect_timeout=3, options="-c search_path=offercheck -c statement_timeout=2500 -c lock_timeout=1200")
+        return psycopg.connect(host=host,port=5432,user="offercheck_runtime",
+            dbname="offercheck",password=password,sslmode="verify-full",gssencmode="disable",
+            sslrootcert="/etc/ssl/certs/ca-certificates.crt",connect_timeout=3,
+            options="-c search_path=pg_catalog,offercheck -c statement_timeout=2500 "
+                    "-c lock_timeout=1200 -c idle_in_transaction_session_timeout=5000")
     return connect
 
 
 def configure(env):
-    if env.get("HOSTED_RESEARCH") != "on" or env.get("FREE_ONLY_CONFIRMED") != "yes":
+    mode=env.get("HOSTED_RESEARCH")
+    if mode not in ("check","on"):
         return None
     from .mcp import configured
     try:
-        if not configured():
+        cutoff=0
+        if mode=="on":
+            if env.get("FREE_ONLY_CONFIRMED")!="yes":
+                return None
+            cutoff=int(env["CREDITS_EXPIRE_AT"])
+            if cutoff<=time.time() or not configured():
+                return None
+        raw=env["VISITOR_SIGNING_KEY"]
+        if not re.fullmatch("[a-f0-9]{64}",raw):
             return None
-        key=bytes.fromhex(env["VISITOR_SIGNING_KEY"])
         invites=tuple(filter(None,env.get("INVITE_DIGESTS","").split(",")))
-        if len(key)!=32 or any(not re.fullmatch("[a-f0-9]{64}",v) for v in invites):
+        if any(not re.fullmatch("[a-f0-9]{64}",v) for v in invites):
             return None
         limits=Limits(investigation=int(env["CASE_EXECUTIONS"]),session=int(env["INVITE_EXECUTIONS"]),
                       application=int(env["GLOBAL_EXECUTIONS"]),concurrency=2,
                       per_minute=int(env.get("RUNS_PER_MINUTE","4")))
-        return Pilot(postgres(env["PILOT_DATABASE_URL"]),key,limits,invites)
+        connect=postgres(env["PILOT_DATABASE_HOST"],env["PILOT_DATABASE_PASSWORD"])
+        return Pilot(connect,bytes.fromhex(raw),limits,invites,cutoff=cutoff)
     except Exception:
         return None  # no secrets or driver diagnostics in logs
 
 
 class Pilot:
-    def __init__(self,connect,key,limits,invites=()):
+    def __init__(self,connect,key,limits,invites=(),*,cutoff=None):
+        self.cutoff=cutoff
         self.connect,self.key,self.limits,self.invites=connect,key,limits,invites
         # Refuse a new signing key against an existing ledger. Otherwise previously
         # blocked request fingerprints and consumed invitations would no longer match.
@@ -85,6 +99,9 @@ class Pilot:
                     FROM policy WHERE id=1 AND key_tag=? FOR UPDATE""",(self.tag,)).fetchone()
                 if not row:
                     raise ValueError
+                if self.cutoff is not None:
+                    ceiling,trial,enabled,expires,now=row
+                    row=(ceiling,trial,enabled,min(expires,self.cutoff),now)
                 yield query,row
         except Denied:
             raise
@@ -131,6 +148,8 @@ class Visitor:
             reason="paused"
         elif not min(left,available):
             reason="reserved" if held else "budget"
+        elif q("SELECT COUNT(*) FROM runs WHERE active=1").fetchone()[0]>=self.limits.concurrency:
+            reason="reserved"
         elif (last is not None and last>now-60) or q(
                 "SELECT COUNT(*) FROM runs WHERE started>?",(now-60,)).fetchone()[0]>=self.limits.per_minute:
             reason="rate"
@@ -169,9 +188,17 @@ class HostedPermit(Permit):
         return self.ledger.transaction(closing=True)
 
     def dispatch(self,provider,stage,fingerprint=None):
+        if stage in ("initialize","notifications/initialized"):
+            # A pause must also stop initialization before the next MCP write.
+            self.check()
+            with self.ledger.transaction():
+                self.check()
         if fingerprint:
             fingerprint=self.ledger.pilot.digest("dispatch:"+fingerprint)
         super().dispatch(provider,stage,fingerprint)
         self.check()
+        cutoff=self.ledger.pilot.cutoff
+        if cutoff is not None and time.time()>=cutoff:
+            raise Denied(403)
         if provider in self.stopped:
             raise Denied(409)

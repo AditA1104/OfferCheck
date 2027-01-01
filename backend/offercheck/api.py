@@ -103,6 +103,21 @@ class Boundary:
         await self.app(scope, receive, send)
 
 
+async def admit(visitor,offer,expected):
+    # Cancelling an awaiting coroutine does not stop a synchronous database commit.
+    # Keep ownership until admission settles, then release only the unused hold.
+    task=asyncio.create_task(asyncio.to_thread(visitor.begin,offer.request_id,expected,offer.approved_limit))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        try:
+            permit=await task
+            await asyncio.to_thread(permit.finish)
+        except (Denied,sqlite3.Error):
+            pass  # ambiguous commits stay blocked
+        raise
+
+
 class Stream(StreamingResponse):
     """Release admission even if sending the response headers fails."""
     async def __call__(self, scope, receive, send):
@@ -131,7 +146,7 @@ def create_app(live=False, contextual=False, *, limits=Limits(), ledger=None, fi
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
     if hosted_host is not None and (not hosted_host or live or contextual or ledger is not None or fixtures):
         raise ValueError("Hosted mode requires the dedicated pilot adapter")
-    if pilot and not hosted_host:
+    if pilot and (not hosted_host or pilot.cutoff==0):
         raise ValueError("Hosted pilot requires a hosted origin")
     app.add_middleware(Boundary,hosted_host=hosted_host,pilot=bool(pilot))
     if ledger is not None:
@@ -302,7 +317,7 @@ def create_app(live=False, contextual=False, *, limits=Limits(), ledger=None, fi
                         return error(429)
                     admitting+=1
                     try:
-                        permit=await asyncio.to_thread(visitor.begin,offer.request_id,expected,offer.approved_limit)
+                        permit=await admit(visitor,offer,expected)
                     finally:
                         admitting-=1
                 else:
