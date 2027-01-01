@@ -2,6 +2,7 @@ services:
   - type: web
     name: offercheck-research-pilot
     branch: post-submission/phase-2
+    region: singapore
     runtime: python
     plan: free
     autoDeployTrigger: "off"

@@ -61,7 +61,7 @@ class Cases(unittest.IsolatedAsyncioTestCase):
         from types import SimpleNamespace
         def connect(**params):
             self.assertEqual(params["user"],"offercheck_runtime")
-            self.assertEqual(params["dbname"],"offercheck")
+            self.assertEqual(params["dbname"],expected_db)
             self.assertEqual(params["sslmode"],"verify-full")
             self.assertEqual(params["gssencmode"],"disable")
             self.assertTrue(params["sslrootcert"])
@@ -70,7 +70,13 @@ class Cases(unittest.IsolatedAsyncioTestCase):
         driver=SimpleNamespace(__version__="3.3.3",pq=SimpleNamespace(__impl__="binary"),connect=connect)
         with patch.dict("sys.modules",{"psycopg":driver}):
             host="dpg-fixture.oregon-postgres.render.com"
+            expected_db="offercheck"
             self.assertTrue(postgres(host,secrets.token_hex())())
+            expected_db="offercheck_db_123"
+            self.assertTrue(postgres(host,secrets.token_hex(),expected_db)())
+            for name in ("","db host=localhost","db?sslmode=disable","a"*64):
+                with self.assertRaises(ValueError):
+                    postgres(host,secrets.token_hex(),name)
             for invalid in ("localhost",host+":5432",host+"?sslmode=disable",host+".invalid"):
                 with self.assertRaises(ValueError):
                     postgres(invalid,secrets.token_hex())

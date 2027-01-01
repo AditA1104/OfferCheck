@@ -14,9 +14,10 @@ from .usage import Denied, Limits, Permit
 COOKIE = "__Host-offercheck"
 
 
-def postgres(host,password):
-    # Fixed role/database and discrete parameters prevent connection-string overrides.
+def postgres(host,password,database="offercheck"):
+    # Fixed role and discrete parameters prevent connection-string overrides.
     if (not re.fullmatch(r"dpg-[a-z0-9-]+\.[a-z0-9-]+-postgres\.render\.com",host)
+            or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]{0,62}",database)
             or not password):
         raise ValueError
     import psycopg
@@ -24,7 +25,7 @@ def postgres(host,password):
         raise ValueError
     def connect():
         return psycopg.connect(host=host,port=5432,user="offercheck_runtime",
-            dbname="offercheck",password=password,sslmode="verify-full",gssencmode="disable",
+            dbname=database,password=password,sslmode="verify-full",gssencmode="disable",
             sslrootcert="/etc/ssl/certs/ca-certificates.crt",connect_timeout=3,
             options="-c search_path=pg_catalog,offercheck -c statement_timeout=2500 "
                     "-c lock_timeout=1200 -c idle_in_transaction_session_timeout=5000")
@@ -53,7 +54,8 @@ def configure(env):
         limits=Limits(investigation=int(env["CASE_EXECUTIONS"]),session=int(env["INVITE_EXECUTIONS"]),
                       application=int(env["GLOBAL_EXECUTIONS"]),concurrency=2,
                       per_minute=int(env.get("RUNS_PER_MINUTE","4")))
-        connect=postgres(env["PILOT_DATABASE_HOST"],env["PILOT_DATABASE_PASSWORD"])
+        connect=postgres(env["PILOT_DATABASE_HOST"],env["PILOT_DATABASE_PASSWORD"],
+                         env.get("PILOT_DATABASE_NAME","offercheck"))
         return Pilot(connect,bytes.fromhex(raw),limits,invites,cutoff=cutoff)
     except Exception:
         return None  # no secrets or driver diagnostics in logs
