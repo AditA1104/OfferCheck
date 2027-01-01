@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from offercheck.api import create_app
-from offercheck.pilot import Pilot, configure
+from offercheck.pilot import Pilot, configure, postgres
 from offercheck.providers import ROUTES
 from offercheck.usage import Limits, Denied
 from tests.test_dashboard import request, SAMPLE
@@ -56,6 +56,35 @@ class Cases(unittest.IsolatedAsyncioTestCase):
 
         self.store.db.execute("INSERT INTO policy VALUES(1,10,6,1,9999,?)",(self.pilot.tag,))
         self.store.db.commit()
+
+    def test_driver_connection_contract(self):
+        from types import SimpleNamespace
+        def connect(**params):
+            self.assertEqual(params["user"],"offercheck_runtime")
+            self.assertEqual(params["dbname"],"offercheck")
+            self.assertEqual(params["sslmode"],"verify-full")
+            self.assertEqual(params["gssencmode"],"disable")
+            self.assertTrue(params["sslrootcert"])
+            self.assertNotIn("conninfo",params)
+            return True
+        driver=SimpleNamespace(__version__="3.3.3",pq=SimpleNamespace(__impl__="binary"),connect=connect)
+        with patch.dict("sys.modules",{"psycopg":driver}):
+            host="dpg-fixture.oregon-postgres.render.com"
+            self.assertTrue(postgres(host,secrets.token_hex())())
+            for invalid in ("localhost",host+":5432",host+"?sslmode=disable",host+".invalid"):
+                with self.assertRaises(ValueError):
+                    postgres(invalid,secrets.token_hex())
+            driver.__version__="other"
+            with self.assertRaises(ValueError):
+                postgres(host,secrets.token_hex())
+
+    def test_missing_or_expired_credits_skip_provider_configuration(self):
+        env={"HOSTED_RESEARCH":"on","FREE_ONLY_CONFIRMED":"yes"}
+        with patch("offercheck.mcp.configured") as configured:
+            self.assertIsNone(configure(env))
+            env["CREDITS_EXPIRE_AT"]=str(int(time.time())-1)
+            self.assertIsNone(configure(env))
+            configured.assert_not_called()
 
     def test_key_change_cannot_reset_scope(self):
         other=Pilot(self.store.connect,secrets.token_bytes(32),self.pilot.limits)

@@ -100,3 +100,32 @@ Only pseudonymous keyed digests, provider names, stages, timestamps and accounti
 ## Rollback
 
 First pause the database gate, then turn the pilot flags off. Preserve outstanding holds and all accounting rows. Use the pilot service Events page to roll back to its previous verified **rules-only** deploy, or suspend the pilot if none exists. Confirm that /health reports live_available=false and pilot=false. Leave the submitted service at 49bb5f9. A code rollback must never restore an old quota snapshot.
+
+## Acceptance record for the next authorized session
+
+No live acceptance results have been collected. Record only revision, environment, case ID, provider, stage, elapsed time, counts, public citation host and claim outcome. Never collect request or response dumps, cookies, account screenshots, private content or personal browser history.
+
+| Gate | Pass criteria |
+| --- | --- |
+| Driver and PostgreSQL | Both target platforms pass check_driver.py and the socket-only integration suite. A missing executable or skipped test is a blocker. |
+| Hosted rules | After a cold start, the indicator recovers or offers reconnect. Draft edits cause no requests. Extract details sends redacted content only to the service. No provider admission occurs. |
+| Hosted database check | Startup reports database_checked. Live requests remain rejected. If the database becomes unavailable, a new check startup reports failure while rules continue working. |
+| Bounded research | Confirm account-specific expiry, free-only stop and separately approved cap first. Review public fields for each case, authorize once, and compare execution counts with billing. Pause immediately on uncertainty. |
+| Anonymous pilot | With public access separately approved, a fresh visitor can review terms without an invitation. Exhausted, interrupted or cookie-blocked sessions retain rules access. Confirm one trial per cookie and the persistent global ceiling. |
+
+For the Chrome discrepancy, compare the status category and response type of GET /health and the outcome of POST /access in **authorized isolated profiles**. An HTML loading page, a failed network request, a rejected origin and an unavailable cookie are different failures. Check a normal fresh profile first. Do not open personal profiles, bypass browser protections, or repeat an investigation. Confirm small-screen navigation, keyboard focus and evidence links on the authorized pilot.
+
+### Research cases awaiting authorization
+
+Run only cases covered by the approved test window and execution allowance. No case below prescribes a verdict. Compare each claim with the actual dated publication and an independent source where appropriate.
+
+| Case | Check separately |
+| --- | --- |
+| Harvard CS50x | Course identity, free materials, graded access, certificate fees and enrollment route |
+| Google Summer of Code | Contributor status, eligibility, stipend conditions, application cycle and route |
+| Explore Microsoft | Current published program, supported regions, eligible students, open roles and actual application link |
+| Corizo | Training fees, refund terms, promised internship conditions, affiliation and placement evidence |
+| CORESTAFF | Exact employer or staffing entity, regional domain, listing, recruiter identity and payment demands |
+| Fictional impersonation | Public employer evidence versus a mismatched sender, recruitment fee and private-data request |
+
+Use the six new offline cases in frontend/acceptance.mjs as regression controls. Do not send fixture recipients or fictional private data to providers. When a claim remains unresolved, identify whether it was missed at extraction, omitted during planning, unavailable from a provider, returned without a relevant excerpt, filtered for weak attribution, or unsupported on the actual page. A valid response by itself supports no claim.
