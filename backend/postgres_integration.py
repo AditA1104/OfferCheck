@@ -39,7 +39,7 @@ def server(bindir,work):
     def run(name,*args):
         subprocess.run([str(bindir/name),*args],cwd=work,check=True,timeout=45,
             env={"HOME":str(work),"LC_ALL":"C","PATH":"/usr/bin:/bin"},
-            stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE if name=="initdb" else subprocess.DEVNULL)
     run("initdb","-D","data","-U","fixture_owner","-E","UTF8","--no-locale",
         "--auth-host=reject","--auth-local=trust")
     # Use the absolute socket path, without interpolating shell arguments into pg_ctl.
@@ -124,9 +124,18 @@ def exercise(pg,work,restart):
         owner.execute("UPDATE policy SET enabled=1")
         owner.execute("UPDATE runs SET started=started-120")
     actor,_=pilot.anonymous()
-    check(actor.status()["remaining"]==4)
+    snapshot=actor.status()
+    print("Restart counters: visitor=%d global=%d reserved=%d" %
+          (snapshot["remaining"],snapshot["application_remaining"],snapshot["reserved"]),flush=True)
+    # The unresolved debit survives restart. The next anonymous visitor can
+    # reserve at most one investigation, even with four executions left globally.
+    check(snapshot["application_remaining"]==4)
+    check(snapshot["remaining"]==3)
+    check(snapshot["reserved"]==0)
+    check(snapshot["availability"]=="ready")
     with db() as owner:
         keys={row[0] for row in owner.execute("SELECT id FROM runs")}
+    check(keys=={a.key,b.key})
     for i in range(4):
         if pilot.digest("request:"+str(i)) in keys:
             denied(lambda:actor.begin(str(i),dict(company="fresh"),3),409)
@@ -143,7 +152,9 @@ def exercise(pg,work,restart):
         permit.finish()
     with ThreadPoolExecutor(2) as pool:
         list(pool.map(spend,[c,d]))
-    check(pilot.anonymous()[0].status()["remaining"]==0)
+    final=pilot.anonymous()[0].status()
+    check(final["application_remaining"]==0)
+    check(final["remaining"]==0)
     with db() as owner:
         check(owner.execute("SELECT count(*),sum(done) FROM calls WHERE stage='execute'").fetchone()==(5,4))
         check(owner.execute("SELECT sum(held),sum(active) FROM runs").fetchone()==(0,0))
@@ -170,5 +181,16 @@ def main():
 if __name__=="__main__":
     try:
         main()
-    except Exception:
-        sys.exit("PostgreSQL integration failed. Check prerequisites and the last completed stage.")
+    except subprocess.CalledProcessError as err:
+        if b"shmget" in (err.stderr or b"") and b"Operation not permitted" in err.stderr:
+            sys.exit("BLOCKED initdb cannot allocate System V shared memory. No database tests ran.")
+        sys.exit("PostgreSQL fixture setup or control failed.")
+    except Exception as err:
+        # Line numbers only. Never expose driver messages, parameters or stack locals.
+        tb=err.__traceback__
+        lines=[]
+        while tb:
+            if tb.tb_frame.f_code.co_filename==__file__:
+                lines.append(str(tb.tb_lineno))
+            tb=tb.tb_next
+        sys.exit("PostgreSQL integration failed at fixture lines "+", ".join(lines))
