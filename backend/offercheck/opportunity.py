@@ -15,6 +15,10 @@ NON_WORK = {"Standalone educational course", "Open-source contributor program",
 
 def field_text(text):
     """Mask greetings and signatures without moving any source offsets."""
+    # Preserve source offsets in formatted announcements copied from group chats.
+    # Only mask decorations around a label, never punctuation within its value.
+    decorated=r"(?im)^[ \t]*(?:[•*-][ \t]+)?(?:\*\*)?[a-z][a-z ]{1,30}(?:\*\*)?[ \t]*[:：–—](?:\*\*)?"
+    text=re.sub(decorated,lambda m:re.sub(r"[•*-]"," ",m[0]),text)
     end=re.search(r"(?im)^[ \t]*(?:--|(?:best |kind |warm )?regards|best wishes|sincerely|yours sincerely|thanks and regards|sent from my .+)[,! \t]*\r?$",text)
     if end and text[:end.start()].strip():
         text=text[:end.start()]+" "*(len(text)-end.start())
@@ -28,7 +32,7 @@ def negated(text,start):
 
 
 PATTERNS = {
-    "program": r"^[ \t]*(?:program(?:me)?(?: name)?|course(?: name)?|bootcamp|internship name|fellowship|scholarship|mentorship program|contributor program|opportunity name)[ \t]*[:–-][ \t]*([^\n\r]{2,100})\r?$",
+    "program": r"^[ \t]*(?:program(?:me)?(?: name)?|course(?: name)?|bootcamp|internship name|fellowship|scholarship|mentorship program|contributor program|opportunity name)[ \t]*[:：–—-][ \t]*([^\n\r]{2,100})\r?$",
     "affiliation": AFFILIATION,
     "region": r"^[ \t]*(?:program(?:me)? |internship |work )?location[ \t]*[:：][ \t]*[a-z][a-z ,.-]{1,50}$",
     "recruiter": r"^[ \t]*(?:recruiter|recruiting agency|staffing agency|recruitment agency)[ \t]*[:：][^@\n]{2,80}",

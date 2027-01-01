@@ -4,6 +4,12 @@ import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
 
 const examples={
+  formatted:'• **Institution:** Alder College\n• **Course:** River Mapping\nEducational course. Course materials are free. Not employment.',
+  bursary:'Scholarship：Horizon Scholars\nInstitution：Elm Institute\nThis scholarship is open to first-year students.',
+  impersonation:'Employer: Spruce Systems\nPosition: Support Analyst\nFrom: Hiring <hr@private.invalid>\nA refundable recruitment fee of INR 4999 is required before joining.',
+  nonjob:'Subject: Applications open for Night Sky Fellowship\nOrganizer: Star Center\nThis fellowship is not employment.',
+  openCode:'Contributor program — Prism Project\nOrganizer: Glass Foundation\nOpen-source contributor program for students. No internship or employment.',
+  payroll:'Employer: Drift Design\nPosition: Product Designer\nLocation: Remote\nSalary: USD 3000 per month.',
   bulletin:'Subject: Willow Summer of Code\nOrganizer: Willow Labs\nAn open-source contributor program. Participation is NOT employment or an internship.\nApply via https://willowcode.org/guide\nRegards,\nOpen Source Opportunities Bulletin',
   fellowship:'Program: Blue Ocean Fellowship\nOrganizer: Harbor Institute\nThis research fellowship is not employment.\nBest regards,\nCommunity Dispatch',
   scholarship:'Scholarship: Forest Scholars\nInstitution: Maple College\nThis scholarship covers tuition. It is not a job.',
@@ -72,6 +78,10 @@ export async function runAcceptance(el,chunks) {
       }
       if(scenario!=='agency') assert.equal(offer.reference,'',scenario);
       const expected={
+        bursary:['Scholarship','Horizon Scholars'],
+        nonjob:['Fellowship','Night Sky Fellowship'],
+        openCode:['Open-source contributor program','Prism Project'],
+        formatted:['Standalone educational course','River Mapping'],
         bulletin:['Open-source contributor program','Willow Summer of Code'],
         fellowship:['Fellowship','Blue Ocean Fellowship'],scholarship:['Scholarship','Forest Scholars'],
         mentorship:['Mentorship program','North Trail'],ambiguous:['Mentorship program','Civic Garden']
@@ -84,6 +94,19 @@ export async function runAcceptance(el,chunks) {
         assert.ok(visible.includes(expected[1]));
       }
       switch(scenario){
+        case 'formatted':
+          assert.equal(offer.company,'Alder College');
+          assert.ok(!rules.includes('payment'));
+          break;
+        case 'impersonation':
+          assert.equal(offer.company,'Spruce Systems');
+          assert.ok(rules.includes('payment') && !supported.includes('sender'));
+          break;
+        case 'payroll':
+          assert.equal(offer.title,'Product Designer');
+          assert.equal(offer.company,'Drift Design');
+          assert.ok(!rules.includes('payment'));
+          break;
         case 'bulletin':
           assert.ok(supported.includes('program') && supported.includes('channel'));
           assert.doesNotMatch(report.advice,/hours|pay period|employer/i);
