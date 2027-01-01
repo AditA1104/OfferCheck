@@ -291,3 +291,13 @@ progress::-moz-progress-bar{background:var(--bar)}
 .showcase .reveal[open]>summary{margin-bottom:16px}
 .showcase .reveal .panel{padding:12px;margin-top:8px}
 @media(prefers-color-scheme:dark){:root:has(.showcase,.caseLinks){--risk:#ff9c84;--amber:#ecc07a}}
+
+#service{display:flex;align-items:center;justify-content:flex-end;gap:12px;font-size:13px;padding-bottom:10px;color:var(--muted)}
+#connection.failed:before{background:#d47735}
+#reconnect{flex-shrink:0;padding:6px 10px;border:1px solid var(--line);border-radius:8px}
+@media(max-width:560px){
+  .bar{height:auto;min-height:64px;flex-wrap:wrap;padding:10px 0}
+  #connection{order:5;width:100%;font-size:13px}
+  #theme{margin-left:auto}
+  #service{justify-content:space-between}
+}

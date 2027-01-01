@@ -92,7 +92,7 @@ response=localStream;
 const calls = [];
 globalThis.fetch = async (path,options)=>{
   calls.push(path);
-  if (path==='/health') return {json:async()=>({ready:true,companies:['Microsoft'],
+  if (path==='/health') return {ok:true,json:async()=>({ready:true,hosted:false,companies:['Microsoft'],
     roles:['Software Engineer'],live_available:false,ocr:true,samples:{fee:"Please pay a registration fee"}})};
   if (path==='/ocr') {
     assert.equal(options.headers['Content-Type'],'image/png');
@@ -192,7 +192,7 @@ console.log('Passed: review corrections, highlights, inspector, drag/drop, clipb
 const previewCalls=[];
 globalThis.fetch=async (path,options)=>{
   previewCalls.push(path);
-  if(path==='/health') return {json:async()=>({ready:true,roles:[],companies:[],live_available:true})};
+  if(path==='/health') return {ok:true,json:async()=>({ready:true,hosted:false,roles:[],companies:[],live_available:true})};
   assert.equal(path,'/preview');
   assert.deepEqual(JSON.parse(options.body),{company:'Orbit',title:'Research Fellow'});
   return {ok:true,json:async()=>({company:'Orbit',legal:'Orbit',title:'Research Fellow'})};
@@ -224,7 +224,7 @@ console.log('Passed: report coverage, engine attribution and export privacy.');
 const submitted=[];
 const example='Company: Orbit\nRole: Research Fellow';
 globalThis.fetch=async (path,options)=>{
-  if(path==='/health') return {json:async()=>({ready:true,roles:[],companies:[],
+  if(path==='/health') return {ok:true,json:async()=>({ready:true,hosted:false,roles:[],companies:[],
     live_available:true,execution_limit:2,samples:{example}})};
   const body=JSON.parse(options.body);
   if(path==='/extract') return {ok:true,json:async()=>({fields:{company:'Orbit',title:'Research Fellow'},
@@ -315,7 +315,7 @@ console.log('Passed: partial follow-up visualization, program headline and capac
 
 // Exhausted installation capacity is not a negative search finding.
 globalThis.fetch=async path=>{
-  if(path==='/health') return {json:async()=>({ready:true,companies:[],roles:[],live_available:false,
+  if(path==='/health') return {ok:true,json:async()=>({ready:true,hosted:false,companies:[],roles:[],live_available:false,
     availability:'budget',usage:{application_remaining:0,application_limit:96,remaining:0,session_remaining:15,session_limit:15}})};
   assert.equal(path,'/investigate');
   return {ok:true,headers:{get:()=> 'text/event-stream'},body:chunks(localStream)};
@@ -334,3 +334,97 @@ if(process.argv.includes('--acceptance')) {
   const {runAcceptance}=await import('./acceptance.mjs');
   await runAcceptance(el,chunks);
 }
+
+// Simulate a sleeping hosted service with a deterministic timer queue.
+const realTimer=globalThis.setTimeout, realClear=globalThis.clearTimeout;
+const timers=[];
+globalThis.setTimeout=(fn,ms)=>{
+  const timer={fn,ms};
+  timers.push(timer);
+  return timer;
+};
+globalThis.clearTimeout=timer=>{
+  const index=timers.indexOf(timer);
+  if(index>=0) timers.splice(index,1);
+};
+document.documentElement={dataset:{hosted:'true'}};
+let probes=0, submissions=0, extracts=0;
+const capability={ready:true,hosted:true,live_available:false,samples:{first:'A',second:'B'}};
+globalThis.fetch=async(path,options)=>{
+  if(path==='/health'){
+    assert.equal(options.credentials,'omit');
+    assert.equal(options.redirect,'error');
+    probes++;
+    if(probes===1) throw new TypeError('private-marker');
+    if(probes<=3) return {ok:false,status:503};
+    return {ok:true,json:async()=>capability};
+  }
+  if(path==='/extract'){
+    extracts++;
+    return {ok:true,json:async()=>({fields:{company:'Studio'},spans:[],ambiguous:[]})};
+  }
+  assert.equal(path,'/investigate');
+  assert.equal(JSON.parse(options.body).mode,'local');
+  submissions++;
+  throw new TypeError('private-marker');
+};
+await import('./src/dashboard.js?recovery');
+assert.equal(el('sample').disabled,true);
+assert.equal(el('start').disabled,true);
+await new Promise(resolve=>setImmediate(resolve));
+assert.match(el('diagnostic').textContent,/blocked/);
+assert.doesNotMatch(el('diagnostic').textContent,/private-marker/);
+for(const ms of [1500,4000]){
+  const retry=timers.shift();
+  assert.equal(retry.ms,ms);
+  await retry.fn();
+}
+assert.equal(probes,3);
+assert.equal(timers.length,0);
+assert.match(el('diagnostic').textContent,/503/);
+await el('reconnect').onclick();
+await el('reconnect').onclick();
+assert.equal(el('scenario').children.length,2);
+assert.equal(el('connection').textContent,'Hosted rules');
+el('investigate').onclick({preventDefault(){}});
+el('scenario').value='second';
+await el('sample').onclick();
+assert.equal(el('message').value,'B');
+assert.equal(el('company').value,'Studio');
+el('company').value='Edited';
+el('company').oninput();
+el('message').value='Replacement';
+el('message').oninput({inputType:'insertFromPaste'});
+assert.equal(el('company').value,'');
+assert.equal(el('start').disabled,true);
+await timers.shift().fn();
+await el('details').onsubmit({preventDefault(){}});
+assert.equal(el('connection').textContent,'Disconnected');
+await el('reconnect').onclick();
+assert.equal(submissions,1);
+assert.equal(extracts,2);
+assert.equal(timers.length,0);
+assert.equal(el('message').value,'Replacement');
+assert.equal(el('phase').textContent,'Interrupted');
+el('edit').onclick();
+globalThis.fetch=async path=>{
+  assert.equal(path,'/extract');
+  return {ok:false,status:502};
+};
+await el('sample').onclick();
+assert.equal(el('start').disabled,true);
+assert.equal(el('company').value,'');
+assert.equal(el('reconnect').disabled,false);
+assert.match(el('diagnostic').textContent,/502/);
+assert.equal(timers.length,0);
+globalThis.fetch=async()=>({ok:false,status:403});
+await el('reconnect').onclick();
+assert.match(el('diagnostic').textContent,/Access denied/);
+assert.equal(timers.length,0);
+globalThis.fetch=async()=>({ok:true,json:async()=>({...capability,hosted:false,live_available:true})});
+await el('reconnect').onclick();
+assert.equal(el('start').disabled,true);
+assert.match(el('diagnostic').textContent,/Unexpected/);
+globalThis.setTimeout=realTimer;
+globalThis.clearTimeout=realClear;
+console.log('Passed: bounded probes, reconnect, scenario refresh, replacement paste and no replay.');

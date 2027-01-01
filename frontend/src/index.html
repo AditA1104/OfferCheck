@@ -15,7 +15,12 @@
   <span id="connection" role="status">Connecting</span>
   <button id="theme" aria-label="Toggle dark theme" aria-pressed="false"><i data-icon="moon"></i></button>
   <button id="help"><i data-icon="help"></i>Guide</button>
-</div></header>
+</div>
+  <div class="wrap" id="service">
+    <span id="diagnostic" role="status">Checking service availability…</span>
+    <button type="button" id="reconnect" disabled>Reconnect</button>
+  </div>
+</header>
 <main class="wrap">
   <!-- landing -->
   <section id="landing">
@@ -88,7 +93,7 @@
         </div>
         <div id="drop">
           <div id="editor">
-            <textarea id="message" aria-label="Recruitment email or offer text" maxlength="8000" placeholder="Paste the full recruitment email here…&#10;&#10;Include the From and Subject lines if available." spellcheck="false" autocorrect="off"></textarea>
+            <textarea id="message" aria-label="Recruitment email or offer text" maxlength="8000" placeholder="Paste the full recruitment email here…&#10;&#10;Include a sender domain and redacted subject if available." spellcheck="false" autocorrect="off"></textarea>
             <div class="row meta"><span id="parseStatus" role="status">Awaiting input</span><span id="length">0 / 8,000</span></div>
           </div>
           <div id="upload" hidden>

@@ -29,7 +29,7 @@ const providers = {
   firecrawl:['Website verification','Firecrawl','globe']
 };
 const labels = {
-  response_checked:'Response checked',identity_research:'Independent identity research', evidence_added:'Evidence received', analysis_completed:'Local analysis complete',discovery_started:'Discovering',
+  response_checked:'Response checked',identity_research:'Independent identity research', evidence_added:'Evidence received', analysis_completed:'Rules analysis complete',discovery_started:'Discovering',
   discovery_completed:'Discovered',execution_started:'Checking',execution_completed:'Reply received',
   timeout:'Timed out',unavailable:'Unavailable',skipped:'Skipped',fallback_to_careers_search:'Fallback'
 };
@@ -142,7 +142,7 @@ function activity(event) {
     name = providers[provider][1];
     if(Number.isInteger(event.attempt)) {
       name='#'+event.attempt+' '+name;
-      if(stage==='discovery_started') {
+      if(!attemptNodes.has(event.attempt)) {
         const card=node('details');
         card.append(node('summary'),node('p',event.phase));
         $('attempts').hidden=false;
@@ -159,7 +159,7 @@ function activity(event) {
       }
     }
     if (stage === 'fallback_to_careers_search') item.querySelector('strong').textContent='Vacancy fallback';
-    const state = ['execution_completed','response_checked'].includes(stage) ? 'done' :
+    const state = stage==='response_checked' ? 'done' :
       ['skipped','timeout','unavailable'].includes(stage) ? 'warn' : 'busy';
     item.className = 'step ' + state;
     item.querySelector('.status').textContent = labels[stage];
@@ -171,11 +171,20 @@ function activity(event) {
   $('log').hidden = false;
 }
 function finishSteps(ended,plan={}) {
+  if(!ended) for(const card of attemptNodes.values()) {
+    if(!card.className) {
+      card.className='interrupted';
+      card.querySelector('summary').textContent+=' · Interrupted before validation';
+    }
+  }
   for(const [id,reason] of Object.entries(plan)) {
     if(Object.hasOwn(providers,id)) $(id).querySelector('div').append(node('small',reason,'why'));
   }
   for (const item of $('steps').children) {
-    if (item.className === 'step') item.querySelector('.status').textContent = ended ? 'Skipped' : 'Not run';
+    if (item.className === 'step') {
+      item.className='step skipped';
+      item.querySelector('.status').textContent = ended ? 'Skipped' : 'Not run';
+    }
     if (item.classList.contains('busy')) {
       item.className = 'step warn';
       item.querySelector('.status').textContent = 'Incomplete';
@@ -416,7 +425,7 @@ function render(report) {
     node('p','Few 0–19 · Caution 20–39 · High 40–69 · Very high 70–89 · Critical 90–100 · Capped at 100'));
   for(const step of report.trace || []) technical.append(node('p',traceLine(step)));
   box.append(technical);
-  if (current.employment && report.opportunity!=='Standalone educational course') box.append(node('p','Employment type: '+current.employment+' · Local only.'));
+  if (current.employment && report.opportunity!=='Standalone educational course') box.append(node('p','Employment type: '+current.employment+(report.hosted?' · Submitted detail.':' · Local only.')));
   if (current.historical) box.append(node('p','Check the offer against records from its original date. Current job searches were skipped.'));
   else if (!report.program && report.unresolved.includes('vacancy')) box.append(node('p','Compare the reference and job title with the official careers site.'));
   if (current.location) box.append(node('p','Claimed location: ' + current.location + ' · Local only, not verified.'));
@@ -495,7 +504,7 @@ function showOrigins(result,text) {
     deadline:'Deadline',issuer:'Issuer claim',affiliation:'Affiliation claim',partnerships:'Partnership claim'};
   for(const [key,spans] of Object.entries(result.entities || {})) {
     if(!roles[key]) continue;
-    for(const span of spans) list.append(node('p',roles[key]+' · Local excerpt'),node('strong',chars.slice(...span).join('').trim()));
+    for(const span of spans) list.append(node('p',roles[key]+' · Message excerpt'),node('strong',chars.slice(...span).join('').trim()));
   }
   $('fieldOrigins').hidden=!list.children.length;
 }
@@ -508,15 +517,20 @@ function init() {
   let year=null, programTerms=null, partnerOption=null, availability="configuration";
   let pdf=false, samples={}, engine='Local rules only', fileNote='';
   const corrected=new Set();
+  let checking=false, retryTimer;
   function controls() {
+    const examples=ready && Object.keys(samples).length>0;
+    $('reconnect').disabled=checking || busy || pending;
+    $('reconnect').textContent=checking?'Connecting…':ready?'Refresh status':'Reconnect';
     $('editor').setAttribute('aria-busy',String(pending));
     $('home').disabled=busy;
-    $('tryDemo').setAttribute('aria-disabled',String(!ready || busy));
+    $('tryDemo').setAttribute('aria-disabled',String(!examples || busy));
     $('start').disabled=!ready || busy || pending || (mode==='live' && !liveAvailable);
     for (const id of ['fields','message','scenario','sample','clear','paste','manual','image','file'])
       $(id).disabled=busy;
-    $('browse').disabled=!(vision || pdf) || busy;
-    $('cta').textContent=busy ? 'Processing…' : pending ? 'Reading message…' :
+    $('scenario').disabled=$('sample').disabled=!examples || busy;
+    $('browse').disabled=!ready || !(vision || pdf) || busy;
+    $('cta').textContent=busy ? 'Processing…' : pending ? 'Reading message…' : !ready ? checking?'Connecting…':'Reconnect to analyze' :
       hosted ? 'Analyze text' : mode==='live' ? 'Review public terms' : 'Analyze locally';
   }
   let caseLimit=10, capacity='';
@@ -528,6 +542,11 @@ function init() {
   }
   function select() {
     mode=liveAvailable?'live':'local';
+    if(!ready) {
+      $('modeNote').textContent=checking?'Checking available services…':'Connect to the server to analyze text.';
+      controls();
+      return;
+    }
     if(hosted) {
       mode='local';
       $('modeNote').textContent='Hosted rules only · No live research, uploads or AI services.';
@@ -575,15 +594,34 @@ function init() {
     $('eyebrow').textContent='Recruitment forensics';
     count(); timeline(); notice(); select();
   }
+  function invalidate(replaced=false) {
+    generation++; clearTimeout(debounce);
+    parsed=null; spans=[]; programTerms=partnerOption=year=null; historical=false;
+    if(replaced) {
+      corrected.clear();
+      $('archive').checked=false;
+    }
+    for(const id of Object.values(fieldIds)) if(!corrected.has(id)) $(id).value='';
+    $('shareYear').checked=$('sharePartner').checked=false;
+    $('annotation').hidden=$('fieldOrigins').hidden=true;
+    $('origins').replaceChildren(); $('preview').replaceChildren();
+    $('analysisNote').textContent='';
+    $('reviewNote').textContent='Review the details before continuing.';
+    notice();
+  }
   async function extract() {
-    const text=$('message').value, ticket=++generation;
-    clearTimeout(debounce); count(); spans=[]; $('annotation').hidden=true;
+    const text=$('message').value;
+    invalidate();
+    const ticket=generation;
+    count();
     pending=true; controls(); $('parseStatus').textContent=hosted?'Extracting details…':'Reading locally…';
     try {
       const reply=await post('/extract',{message:text});
-      if(!reply.ok) throw Error();
+      if(ticket!==generation) return;
+      if(!reply.ok) throw new Error('HTTP',{cause:reply.status});
       const result=await reply.json();
       if(ticket!==generation) return;
+      if(!result?.fields || !Array.isArray(result.spans) || !Array.isArray(result.ambiguous)) throw Error();
       for(const [key,id] of Object.entries(fieldIds)) {
         if(!corrected.has(id)) $(id).value=result.fields[key] || '';
       }
@@ -603,19 +641,28 @@ function init() {
       $('reviewNote').textContent=result.ambiguous.length ?
         'Multiple values for '+result.ambiguous.join(', ')+'. Confirm manually.' :
         'Check these details before continuing. Your corrections take priority.';
-    } catch {
+    } catch(error) {
       if(ticket===generation) {
+        invalidate();
+        pending=false;
         $('parseStatus').textContent='Extraction failed';
-        notice('Could not read the message. Check its length or use manual entry.');
+        if([400,413,422].includes(error.cause)) notice('Check the message length or use manual entry.');
+        else disconnected(problem(error,error.cause)+' Reconnect, then review the text or use manual entry.');
+        select();
       }
     } finally {
       if(ticket===generation) { pending=false; controls(); }
     }
   }
   for(const id of Object.values(fieldIds)) $(id).oninput=()=>corrected.add(id);
-  $('message').oninput=()=>{
-    generation++; clearTimeout(debounce); count(); pending=true; controls();
-    $('annotation').hidden=true;
+  $('message').oninput=event=>{
+    const empty=!$('message').value.trim();
+    invalidate(empty || event?.inputType==='insertFromPaste');
+    count(); pending=!empty && ready; controls();
+    if(!pending) {
+      $('parseStatus').textContent=empty?'Awaiting input':'Connect to extract details';
+      return;
+    }
     $('parseStatus').textContent=hosted?'Extracting details…':'Reading locally…';
     debounce=setTimeout(extract,350);
   };
@@ -624,10 +671,10 @@ function init() {
       window.confirm('Replace the current message and details?');
   }
   $('sample').onclick=async()=>{
-    if(!replaceOK()) return;
+    if(!ready || busy || !replaceOK()) return;
     const choice=$('scenario').value;
-    const sample=samples[choice] || Object.values(samples)[0];
-    if(!sample) return notice('No sample available.');
+    const sample=Object.hasOwn(samples,choice)?samples[choice]:Object.values(samples)[0];
+    if(!sample) return notice('Examples unavailable. Refresh status or paste text.');
     reset(true);
     $('scenario').value=choice || Object.keys(samples)[0];
     $('message').value=sample;
@@ -650,8 +697,11 @@ function init() {
   $('tryDemo').onclick=async event=>{
     event.preventDefault();
     if(busy) return;
+    if(!ready || !Object.keys(samples).length) {
+      $('reconnect').focus();
+      return;
+    }
     workspace(true);
-    if(!ready) return;
     await $('sample').onclick();
   };
   $('edit').onclick=()=>{reset(false); $('company').focus();};
@@ -744,7 +794,7 @@ function init() {
     $('phase').textContent='Investigating…';
     $('phaseNote').textContent=hosted?'Checking the submitted text…':(mode==='live'?'Live provider activity':'Local checks only')+' · Completed calls can leave claims unresolved.';
     $('original').hidden=!offer.message;
-    $('originNote').textContent='Highlighted phrases are local indicators. Links are plain text.';
+    $('originNote').textContent='Highlighted phrases are rules-based indicators. Links are plain text.';
     annotate($('marked'),offer.message,spans);
     $('suggestions').replaceChildren();
     for (const s of spans.filter(s=>s.advisory)) {
@@ -761,7 +811,7 @@ function init() {
     if(pending) return;
     if(tab!=='manual' && parsed!==message) {
       await extract();
-      if(parsed!==message || busy || pending) return;
+      if(!ready || parsed!==message || busy || pending) return;
     }
     const domain=senderDomain($('sender').value) ?? '';
     const offer={company:$('company').value.trim(),title:$('role').value.trim(),
@@ -823,6 +873,7 @@ function init() {
       deadline=setTimeout(()=>controller.abort(),55000);
       const response=await post('/investigate',offer,'application/json',controller.signal);
       if(!response.ok) {
+        if(response.status>=500 && response.status!==503) disconnected(problem(null,response.status));
         rejected=[403,409,413,422,429,503].includes(response.status);
         failure=({403:'Live research unavailable or execution budget exhausted.',409:'Duplicate or unresolved submission blocked. Do not repeat it.',503:'Usage tracking unavailable.',413:'Offer text is too large.',422:'Check the public terms, domain and reference.',
           429:'Investigation or rate limit reached.'})[response.status] || failure;
@@ -830,11 +881,15 @@ function init() {
           const detail=await response.json();
           if(Object.hasOwn(ledgerErrors,detail.reason)) failure=ledgerErrors[detail.reason];
         }
-        if(response.status===403) {liveAvailable=false; availability='budget'; showCapacity(null);}
+        if(response.status===403) {
+          failure=problem(null,403)+' Check service availability before continuing.';
+          disconnected(failure);
+        }
         throw Error();
       }
       if(!response.headers.get('content-type')?.startsWith('text/event-stream')) throw Error();
       const report=await readEvents(response.body,mode,activity);
+      if(Boolean(report.hosted)!==hosted) throw Error();
       if(report.mode==='local' && availability==='budget'){
         if(!report.heuristic_points) report.headline='Local assessment · Research budget exhausted';
         report.inputNotes=[...(report.inputNotes || []),'External checks did not run. The execution budget is exhausted. '+capacity];
@@ -860,8 +915,8 @@ function init() {
           card.append(node('p',(step.returned ?? 0)+' returned · '+(step.relevant ?? 0)+' relevant · '+(step.findings ?? 0)+' findings'));
           card.className=step.outcome==='evidence'?'checked':step.outcome==='contradiction'?'contradicted':'unverified';
         }
-        if(card) card.querySelector('summary').textContent='#'+step.attempt+' '+providers[step.provider][1]+
-          ' · '+(step.outcome || step.phase || step.status).replaceAll('_',' ');
+        if(card && Object.hasOwn(providers,step.provider)) card.querySelector('summary').textContent='#'+step.attempt+' '+providers[step.provider][1]+
+          ' · '+(step.outcome || [step.phase,step.status].filter(Boolean).join(' · ')).replaceAll('_',' ');
       }
       for(const [id,state] of Object.entries(report.diagnostics || {})) {
         if(!Object.hasOwn(providers,id)) continue;
@@ -883,7 +938,9 @@ function init() {
       render(report);
       $('phase').textContent=hosted?'Text analysis complete':report.mode==='local'?'Local analysis complete':
         report.evidence.some(i=>i.state==='unavailable')?'Partial results':'Investigation complete';
-    } catch {
+    } catch(error) {
+      if(!cancelled && (error instanceof TypeError || error.name==='TimeoutError' || error.name==='AbortError'))
+        disconnected(problem(error));
       if(!started) return notice('Unable to prepare a public preview. No investigation started.');
       finishSteps(false); $('phase').textContent='Interrupted';
       $('summary').replaceChildren(node('h2','No final assessment'));
@@ -891,7 +948,7 @@ function init() {
       $('actions').hidden=false;
       notice((cancelled?'Investigation cancelled.':failure)+
         (mode==='live' && !rejected?' A provider call may have completed. Do not repeat.':''));
-      if(mode==='live') {
+      if(mode==='live' && ready) {
         const local=node('button','Analyze locally');
         local.onclick=()=>{reset(false); mode='local'; $('details').requestSubmit();};
         $('summary').append(local);
@@ -905,25 +962,72 @@ function init() {
   };
   reset(true);
   $('workspace').hidden=true;
-  fetch('/health',{credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(hosted?60000:5000)})
-    .then(response=>response.json()).then(data=>{
-      if(!data.ready) throw Error();
+  function problem(error,status) {
+    if(status===403 || status===401) return 'Access denied. Check the site address and request permissions.';
+    if(status===429) return 'Too many requests. Wait before reconnecting.';
+    if(status>=500) return 'Server unavailable (HTTP '+status+'). It may be starting up.';
+    if(status) return 'Service returned HTTP '+status+'. Check the app address.';
+    if(error?.name==='TimeoutError' || error?.name==='AbortError') return 'Request timed out. The server may still be starting.';
+    if(globalThis.navigator?.onLine===false) return 'Device appears offline. Check your network.';
+    if(error instanceof TypeError) return hosted?
+      'Server unreachable or request blocked. Check network and site-specific browser restrictions.':
+      'Cannot reach the local server. Check that it is running and requests are allowed.';
+    return 'Unexpected service response. Check the app address and version.';
+  }
+  function disconnected(reason) {
+    ready=liveAvailable=vision=pdf=false;
+    $('connection').textContent='Disconnected'; $('connection').className='failed';
+    $('diagnostic').textContent=reason;
+    showCapacity(null);
+  }
+  async function connect(attempt=0) {
+    if(checking || busy || pending) return;
+    clearTimeout(retryTimer);
+    checking=true; ready=liveAvailable=vision=pdf=false;
+    $('connection').textContent='Connecting'; $('connection').className='';
+    $('diagnostic').textContent='Checking service · '+(attempt+1)+' of 3';
+    select();
+    let status;
+    try {
+      const response=await fetch('/health',{credentials:'omit',redirect:'error',cache:'no-store',
+        signal:AbortSignal.timeout(hosted?30000:5000)});
+      if(!response.ok) { status=response.status; throw Error(); }
+      const data=await response.json();
+      if(data?.ready!==true || data.hosted!==hosted || typeof data.live_available!=='boolean' ||
+         (hosted && data.live_available)) throw Error();
       for(const [id,values] of [['companies',data.companies],['roles',data.roles]]) {
-        const list=node('datalist'); list.id=id;
-        for (const value of values) list.append(new Option(value,value));
-        document.body.append(list);
+        const list=$(id) || node('datalist');
+        if(!$(id)) {list.id=id; document.body.append(list);}
+        list.replaceChildren();
+        if(Array.isArray(values)) for(const value of values)
+          if(typeof value==='string') list.append(new Option(value,value));
       }
       availability=data.availability || 'configuration';
-      ready=true; vision=data.ocr===true; liveAvailable=data.live_available===true;
+      ready=true; vision=!hosted && data.ocr===true; liveAvailable=data.live_available===true;
       caseLimit=data.execution_limit || 10; showCapacity(data.usage);
-      samples=data.samples || {};
+      const choice=$('scenario').value;
+      samples=Object.fromEntries(Object.entries(data.samples || {}).filter(([name,value])=>
+        name && typeof value==='string' && value.trim() && value.length<=8000));
+      $('scenario').replaceChildren();
       for(const key of Object.keys(samples)) $('scenario').append(new Option(key,key));
-      pdf=data.pdf===true;
+      if(Object.hasOwn(samples,choice)) $('scenario').value=choice;
+      pdf=!hosted && data.pdf===true;
       fileNote=[vision?'PNG / JPEG':'',pdf?'Text PDF · 12 pages':''].filter(Boolean).join(' · ');
       fileNote=fileNote?'Local macOS · '+fileNote+' · 5 MiB max':'Readers unavailable. Paste text or enter details manually.';
       $('ocrNote').textContent=fileNote;
       $('connection').textContent=hosted?'Hosted rules':'Local server connected'; $('connection').className='online';
-      select();
-    }).catch(()=>{ $('connection').textContent='Offline'; notice(hosted?'Service unavailable. Wait a moment and reload.':'Cannot reach OfferCheck. Start the local server and reload.'); });
+      $('diagnostic').textContent=Object.keys(samples).length?'':'Examples unavailable. Paste text or enter details.';
+      if($('parseStatus').textContent==='Connect to extract details' || $('parseStatus').textContent==='Extraction failed')
+        $('parseStatus').textContent='Edit or submit to extract details';
+    } catch(error) {
+      const retry=attempt<2 && (!status || status>=500 || status===408);
+      disconnected(problem(error,status)+(retry?' Retrying shortly…':''));
+      if(retry) retryTimer=setTimeout(()=>connect(attempt+1),[1500,4000][attempt]);
+    } finally {
+      checking=false; select();
+    }
+  }
+  $('reconnect').onclick=()=>connect();
+  connect();
 }
 if(typeof document!=='undefined') init();
