@@ -7,8 +7,10 @@ from html.parser import HTMLParser
 from offercheck.api import create_app
 
 
-async def request(path, payload=None, *, app=None, mime=b"application/json", host=b"127.0.0.1:8000", origin=None):
+async def request(path, payload=None, *, app=None, mime=b"application/json", host=b"127.0.0.1:8000", origin=None, cookie=None):
     headers = [(b"host", host)]
+    if cookie:
+        headers.append((b"cookie",cookie))
     if origin:
         headers.append((b"origin",origin))
     data = b""

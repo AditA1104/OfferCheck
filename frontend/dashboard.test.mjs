@@ -428,3 +428,64 @@ assert.match(el('diagnostic').textContent,/Unexpected/);
 globalThis.setTimeout=realTimer;
 globalThis.clearTimeout=realClear;
 console.log('Passed: bounded probes, reconnect, scenario refresh, replacement paste and no replay.');
+
+// Hosted capability and consent contract. No network or browser.
+const hostedCalls=[];
+let databaseDown=false;
+globalThis.fetch=async(path,options)=>{
+  hostedCalls.push(path);
+  if(path==='/health') return {ok:true,json:async()=>({...capability,pilot:true,hosted:true,live_available:false})};
+  const body=JSON.parse(options.body);
+  if(path==='/access'){
+    assert.equal(options.credentials,'same-origin');
+    if(databaseDown) return {ok:false,status:503};
+    return {ok:true,json:async()=>({invitations:true,execution_limit:5,
+      usage:{access:body.code?'invitation':'trial',remaining:2,availability:'ready'}})};
+  }
+  if(path==='/preview'){
+    assert.equal(options.credentials,'omit');
+    return {ok:true,json:async()=>({company:'Orbit',legal:'Orbit',title:'Data Analyst'})};
+  }
+  assert.equal(path,'/investigate');
+  assert.equal(options.credentials,'same-origin');
+  assert.equal(body.approved_limit,2);
+  assert.equal(body.mode,'live');
+  assert.equal(body.confirmed.company,'Orbit');
+  assert.ok(!Object.hasOwn(body,'code'));
+  const result={stage:'report',mode:'live',hosted:true,local_only:false,heuristic_points:0,
+    risk:'Inconclusive',unresolved:['sender'],evidence:[],providers:{},warning:'Limited',advice:'Check the sender',
+    usage:{discoveries:1,attempts:1,confirmed:1,availability:'budget',remaining:0}};
+  return {ok:true,body:chunks('data: '+JSON.stringify(result)+'\n\n'),headers:{get:()=> 'text/event-stream'}};
+};
+await import('./src/dashboard.js?hosted-pilot');
+await new Promise(resolve=>setImmediate(resolve));
+assert.match(el('connection').textContent,/Live available/);
+assert.match(el('modeNote').textContent,/trial/);
+el('investigate').onclick({preventDefault(){}});
+el('rulesOnly').checked=true;
+el('rulesOnly').onchange();
+assert.equal(el('cta').textContent,'Analyze text');
+el('rulesOnly').checked=false;
+el('rulesOnly').onchange();
+el('company').value='Orbit';
+el('role').value='Data Analyst';
+el('consent').showModal=()=>el('cancel').onclick();
+await el('details').onsubmit({preventDefault(){}});
+assert.deepEqual(hostedCalls,['/health','/access','/preview']);
+el('consent').showModal=()=>el('approve').onclick();
+await el('details').onsubmit({preventDefault(){}});
+assert.match(el('eyebrow').textContent,/Hosted live investigation/);
+assert.doesNotMatch(el('printText').textContent,/No public research/);
+el('edit').onclick();
+assert.equal(el('cta').textContent,'Analyze text');
+el('inviteCode').value='fixture';
+await el('redeem').onclick();
+assert.equal(el('inviteCode').value,'');
+assert.match(el('modeNote').textContent,/Invitation access/);
+databaseDown=true;
+await el('reconnect').onclick();
+assert.equal(el('start').disabled,false);
+assert.equal(el('cta').textContent,'Analyze text');
+assert.match(el('modeNote').textContent,/database unavailable/);
+assert.equal(hostedCalls.filter(path=>path==='/investigate').length,1);
+console.log('Passed: hosted trial, optional invitation, consent, execution cap and rules fallback.');

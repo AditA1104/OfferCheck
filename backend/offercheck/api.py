@@ -15,6 +15,7 @@ from .case import ReviewedCase
 from .assessment import research_fields
 from . import ingestion, context
 from .providers import Demo, Live, Local
+from .pilot import COOKIE
 from .usage import Denied, Ledger, Limits, storage, ledger_error
 from .workflow import Investigation
 from .scenarios import SAMPLES
@@ -26,6 +27,7 @@ class Offer(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     company: str = Field(max_length=100)
     title: str = ""
+    approved_limit: int | None = Field(default=None,ge=1,le=12)
     confirmed: dict[str, str] | None = None
     domain: str = ""
     reference: str = ""
@@ -55,7 +57,8 @@ def error(code):
 
 class Boundary:
     """Enforce a small body before parsing, including chunked uploads."""
-    def __init__(self, app, hosted_host=None):
+    def __init__(self, app, hosted_host=None, pilot=False):
+        self.pilot = pilot
         self.app = app
         self.hosted_host = hosted_host
 
@@ -68,7 +71,7 @@ class Boundary:
         origins=headers.getlist("origin")
         expected=("https://" if self.hosted_host else "http://")+host
         health=self.hosted_host and scope["method"]=="GET" and scope["path"]=="/health"
-        if self.hosted_host and scope["path"] in ("/ocr","/pdf","/preview"):
+        if self.hosted_host and (scope["path"] in ("/ocr","/pdf") or (not self.pilot and scope["path"]=="/preview")):
             return await error(404)(scope,receive,send)
         if ((not health and headers.getlist("host") != [host]) or scope["query_string"] or
                 origins not in ([], [expected]) or
@@ -121,19 +124,21 @@ class Stream(StreamingResponse):
             try:
                 await self.body_iterator.aclose()
             finally:
-                self.release()
+                await self.release()
 
 
-def create_app(live=False, contextual=False, *, limits=Limits(), ledger=None, fixtures=False, approve_ceiling=False, hosted_host=None):
+def create_app(live=False, contextual=False, *, limits=Limits(), ledger=None, fixtures=False, approve_ceiling=False, hosted_host=None, pilot=None, pilot_reason="configuration"):
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
     if hosted_host is not None and (not hosted_host or live or contextual or ledger is not None or fixtures):
-        raise ValueError("Hosted services support rules only")
-    app.add_middleware(Boundary,hosted_host=hosted_host)
+        raise ValueError("Hosted mode requires the dedicated pilot adapter")
+    if pilot and not hosted_host:
+        raise ValueError("Hosted pilot requires a hosted origin")
+    app.add_middleware(Boundary,hosted_host=hosted_host,pilot=bool(pilot))
     if ledger is not None:
         limits = ledger.limits
     if live and fixtures:
         raise ValueError("Fixtures cannot be enabled in live mode")
-    disabled_reason = "configuration"
+    disabled_reason = pilot_reason if hosted_host else "configuration"
     if live and ledger is None:
         try:
             ledger = Ledger(limits, storage(), approve_ceiling=approve_ceiling)
@@ -141,6 +146,8 @@ def create_app(live=False, contextual=False, *, limits=Limits(), ledger=None, fi
             live = False
             disabled_reason = ledger_error(exc)
     active = 0
+    admitting = 0
+    access_slots = asyncio.Semaphore(3)
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request, exc):
@@ -156,7 +163,7 @@ def create_app(live=False, contextual=False, *, limits=Limits(), ledger=None, fi
         data=path.read_bytes()
         if hosted_host and name=="index.html":
             from .hosted import public_page
-            data=public_page(data.decode()).encode()
+            data=public_page(data.decode(),bool(pilot)).encode()
         return Response(data, media_type=mime, headers={
             "Content-Security-Policy": "default-src 'none'; style-src 'self'; script-src 'self'; "
                                        "connect-src 'self'; img-src 'self'; base-uri 'none'; "
@@ -229,7 +236,7 @@ def create_app(live=False, contextual=False, *, limits=Limits(), ledger=None, fi
             usage = None
             failure = ledger_error(exc)
         remaining = usage["remaining"] if usage else 0
-        return JSONResponse({"ready": True, "hosted": bool(hosted_host), "ocr": not hosted_host and ingestion.available(), "pdf": not hosted_host and ingestion.pdf_available(),
+        return JSONResponse({"ready": True, "pilot":bool(pilot), "hosted": bool(hosted_host), "ocr": not hosted_host and ingestion.available(), "pdf": not hosted_host and ingestion.pdf_available(),
                              "samples": SAMPLES, "live_available": remaining > 0, "usage": usage,
                              "execution_limit": limits.investigation,
                              "availability": ("ready" if remaining else disabled_reason if not live else
@@ -237,16 +244,41 @@ def create_app(live=False, contextual=False, *, limits=Limits(), ledger=None, fi
                              "companies": [e.brand for e in EMPLOYERS], "roles": ROLES},
                             headers={"Cache-Control": "no-store"})
 
+    if pilot:
+        @app.post("/access")
+        async def access(request: Request, body: dict):
+            code=body.get("code","")
+            if set(body)-{"code"} or not isinstance(code,str) or len(code)>128:
+                return error(422)
+            try:
+                visitor,token=pilot.identify(request.cookies.get(COOKIE,""),code)
+            except Denied:
+                if code:
+                    return error(403)
+                visitor,token=pilot.anonymous()
+            if access_slots.locked():
+                return error(429)
+            try:
+                async with access_slots:
+                    usage=await asyncio.to_thread(visitor.status)
+            except sqlite3.Error:
+                return error(503)
+            reply=JSONResponse(dict(usage=usage,execution_limit=pilot.limits.investigation,
+                                    invitations=bool(pilot.invites)),headers=private)
+            reply.set_cookie(COOKIE,token,secure=True,httponly=True,samesite="strict",
+                             path="/",max_age=30*86400)
+            return reply
+
     @app.post("/investigate")
-    async def investigate(offer: Offer):
-        nonlocal active
+    async def investigate(offer: Offer, request: Request):
+        nonlocal active, admitting
         permit = None
-        if active >= limits.concurrency:
+        if active + admitting >= limits.concurrency:
             return error(429)
         if not offer.company and not offer.message.strip():
             return error(422)
         if offer.mode == "live":
-            if not live:
+            if not (live or pilot):
                 return error(403)
             try:
                 dated = offer.historical or context.dated_message(offer.message)
@@ -262,7 +294,19 @@ def create_app(live=False, contextual=False, *, limits=Limits(), ledger=None, fi
             if not offer.request_id:
                 return error(422)
             try:
-                permit = ledger.begin(offer.request_id, expected)
+                if pilot:
+                    if not offer.approved_limit:
+                        return error(422)
+                    visitor,_=pilot.identify(request.cookies.get(COOKIE,""))
+                    if admitting >= pilot.limits.concurrency:
+                        return error(429)
+                    admitting+=1
+                    try:
+                        permit=await asyncio.to_thread(visitor.begin,offer.request_id,expected,offer.approved_limit)
+                    finally:
+                        admitting-=1
+                else:
+                    permit=ledger.begin(offer.request_id,expected)
             except Denied as exc:
                 return error(exc.args[0])
             except sqlite3.Error as exc:
@@ -276,12 +320,12 @@ def create_app(live=False, contextual=False, *, limits=Limits(), ledger=None, fi
 
         active += 1
 
-        def release():
+        async def release():
             nonlocal active
             active -= 1
             if permit and not permit.closed.is_set():
                 try:
-                    permit.finish()
+                    await asyncio.to_thread(permit.finish)
                 except sqlite3.Error:
                     pass  # Outstanding holds remain unavailable on storage failure.
 
@@ -291,14 +335,15 @@ def create_app(live=False, contextual=False, *, limits=Limits(), ledger=None, fi
             async def produce():
                 try:
                     agent = Investigation(gateway, queue.put_nowait, seconds=limits.seconds, budget=permit.budget if permit else limits.investigation)
-                    result = await agent.run(**offer.model_dump(exclude={"mode", "request_id"}))
+                    result = await agent.run(**offer.model_dump(exclude={"mode", "request_id", "approved_limit"}))
                     if hosted_host:
                         result["hosted"]=True
+                    if hosted_host and not permit:
                         result["summary"]=result["summary"].replace("Local analysis only.","Hosted rules analysis.")
-                        result["providers"]={p:"Offline in the hosted edition." for p in result["providers"]}
+                        result["providers"]={p:"Skipped for this rules-only report." for p in result["providers"]}
                     if permit:
                         try:
-                            result["usage"] = permit.finish()
+                            result["usage"] = await asyncio.to_thread(permit.finish)
                         except sqlite3.Error as exc:
                             result["accounting_error"] = ledger_error(exc)
                         result["local_only"] = not agent.completed

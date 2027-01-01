@@ -198,9 +198,12 @@ class Permit:
               (self.key,provider,stage,fingerprint))
             self.phases[provider] = "discovery" if stage=="search" else "execution"
 
+    def settlement(self):
+        return self.ledger.transaction()
+
     def complete(self, provider):
         # Dispatch admits only one outstanding execution per provider and run.
-        with self.ledger.transaction() as q:
+        with self.settlement() as q:
             changed = q("""UPDATE calls SET done=1 WHERE run=? AND provider=?
                            AND stage='execute' AND done=0""", (self.key,provider))
             if changed.rowcount != 1:
@@ -208,7 +211,7 @@ class Permit:
 
     def finish(self):
         self.closed.set()
-        with self.ledger.transaction() as q:
+        with self.settlement() as q:
             q("UPDATE runs SET held=0, active=0 WHERE id=?", (self.key,))
             rows = q("SELECT stage,done FROM calls WHERE run=?", (self.key,)).fetchall()
             return dict(discoveries=sum(stage=="search" for stage,_ in rows),

@@ -124,6 +124,13 @@
         </fieldset>
         <button class="primary" id="start" disabled><i data-icon="scan"></i><span id="cta">Run investigation</span><i data-icon="arrow"></i></button>
         <p id="capacity" hidden></p>
+        <label id="rulesChoice" hidden><input id="rulesOnly" type="checkbox"> Use rules only and save my trial</label>
+        <details id="invitation" hidden>
+          <summary>Have an invitation?</summary>
+          <label>Optional code<input id="inviteCode" type="password" maxlength="128" autocomplete="off"></label>
+          <button type="button" id="redeem">Check invitation</button>
+          <p id="inviteStatus" role="status"></p>
+        </details>
         <p id="modeNote">Checking research availability…</p>
       </section>
     </div>

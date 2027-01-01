@@ -1,5 +1,7 @@
 # OfferCheck operating limits and deployment plan
 
+For the separate, disabled-by-default post-submission pilot see [Hosted pilot setup](HOSTED_PILOT.md). The following release configuration remains rules-only.
+
 ## Primary deployment · Render Free Web Service
 
 Push the approved commit to the verified repository. In Render choose New →

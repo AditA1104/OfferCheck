@@ -31,6 +31,7 @@ class Investigation:
         self.emit = emit
         self.deadline = monotonic() + seconds
         self.remaining = min(12, budget)
+        self.compact = self.remaining <= 4
         self.requests = set()
         self.failed = set()
         self.trace = []
@@ -535,8 +536,10 @@ class Investigation:
             url = await self.fetch(provider, "vacancy", unique_listing, fallback=True)
             if self.remaining and any(i.get("rule") in ("payment","identity","channel","lookalike") for i in self.items):
                 await self.fetch("tavily","context",self.warnings)
-        else:
+        elif self.remaining>1 or not url:
             await self.fetch("tavily", "context", self.warnings)
+        else:
+            self.plan["tavily"]="Skipped to reserve the last execution for listing verification."
         if url is False:
             return
         if not url:
@@ -558,9 +561,13 @@ class Investigation:
         await self.fetch("firecrawl", "vacancy", lambda body: self.extraction(body, url), url)
 
     async def unfamiliar(self, sender):
-        domain, _ = await asyncio.gather(
-            self.fetch("companyenrich", "employer", self.employer_match),
-            self.fetch("gleif", "registry", self.registry))
+        if self.compact and self.role:
+            self.plan["gleif"]="Skipped to prioritize identifying the employer and verifying the role."
+            domain=await self.fetch("companyenrich","employer",self.employer_match)
+        else:
+            domain, _ = await asyncio.gather(
+                self.fetch("companyenrich", "employer", self.employer_match),
+                self.fetch("gleif", "registry", self.registry))
         if domain:
             self.employer = Employer(self.employer.brand, self.employer.legal, domain,
                                      (domain, "careers." + domain, "jobs." + domain))
@@ -711,13 +718,15 @@ class Investigation:
                 self.add("employer","unverified","No reviewed organization. Search results are discovery leads only.","local")
                 if not self.program:
                     target=(research["research"],title,"")
-            elif info["kind"] in NON_WORK:
+            elif info["kind"] in NON_WORK or (self.compact and self.program_name):
                 self.plan["companyenrich"]="Skipped. Research the organizer’s publications directly."
             else:
                 initial.append(self.fetch("companyenrich","employer",self.employer_match))
-            if company and "registry" in self.objectives:
+            if self.compact and self.program_name:
+                self.plan["gleif"]="Skipped to prioritize public program terms and application routes."
+            elif company and "registry" in self.objectives:
                 initial.append(self.fetch("gleif","registry",self.registry))
-            initial.append(self.fetch("exa","context",lambda body:self.leads(body,"exa"),target))
+            initial.insert(0,self.fetch("exa","context",lambda body:self.leads(body,"exa"),target))
             await asyncio.gather(*initial)
             await self.public_research(research)
         elif self.employer and self.employer not in EMPLOYERS:
@@ -731,9 +740,18 @@ class Investigation:
                     if not self.dated:
                         self.add("vacancy", "unverified", "No specific role supplied.", "local")
                     job_step = self.fetch("tavily", "context", self.warnings)
-                await asyncio.gather(
-                    self.fetch("companyenrich", "employer", self.employer_match),
-                    self.fetch("gleif", "registry", self.registry), job_step)
+                if self.compact and self.role:
+                    await job_step
+                    for provider,check,parse in (("companyenrich","employer",self.employer_match),
+                                                  ("gleif","registry",self.registry)):
+                        if self.remaining:
+                            await self.fetch(provider,check,parse)
+                        else:
+                            self.plan[provider]="Skipped to prioritize the reviewed vacancy."
+                else:
+                    await asyncio.gather(
+                        self.fetch("companyenrich", "employer", self.employer_match),
+                        self.fetch("gleif", "registry", self.registry), job_step)
             else:
                 self.add("employer", "unverified", "No matched employer. Local checks only.", "local")
                 if not self.dated:

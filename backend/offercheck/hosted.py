@@ -1,8 +1,9 @@
-"""Public rules-only factory. No model, provider client, credentials or usage store."""
+"""Hosted rules with an optional, explicitly configured research pilot."""
 import os
 import re
 
 from .api import create_app
+from .pilot import configure
 from .usage import Limits
 
 
@@ -10,10 +11,15 @@ def create():
     host=os.environ.get("RENDER_EXTERNAL_HOSTNAME","")
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\.onrender\.com",host):
         raise ValueError("Expected the Render service hostname")
-    return create_app(hosted_host=host, limits=Limits(concurrency=3))
+    pilot=configure(os.environ)
+    reason="configuration"
+    if os.environ.get("HOSTED_RESEARCH")=="on":
+        reason="billing" if os.environ.get("FREE_ONLY_CONFIRMED")!="yes" else "setup"
+    return create_app(hosted_host=host,pilot=pilot,limits=Limits(concurrency=3),
+                      pilot_reason="access" if pilot else reason)
 
 
-def public_page(html):
+def public_page(html, pilot=False):
     # Apply public copy before first paint, including when JavaScript fails.
     html=html.replace('<html lang="en">','<html lang="en" data-hosted="true">')
     html=html.replace('id="image"','id="image" hidden')
@@ -39,4 +45,19 @@ def public_page(html):
                 'Paste redacted English text. Review the extracted details and select Analyze text. The server checks warning signs without contacting providers.</p>',html)
     html=re.sub(r'Local-only results have limited coverage.*?</p>',
                 'Verify the sender and public claims independently.</p>',html)
+    html=html.replace("The message, file, sender, reference and personal location stay local.",
+                      "Redacted text is processed on this server. Sender, reference and message body are excluded from provider requests.")
+    html=html.replace("Analyze locally","Use rules only")
+    html=html.replace("Approve only with sufficient free credits and paid overages disabled.",
+                      "Approving starts one investigation against the hosted allowance.")
+    if pilot:
+        html=html.replace("Hosted analysis uses deterministic rules.","Rules for everyone, optional live research.")
+        html=html.replace("Public research is disabled here. The separate local edition supports these Produck integrations.",
+                          "Try a limited public investigation through Produck when available. Review the public terms before any search.")
+        html=html.replace("or forward them to research providers.","or forward full messages. Approved public search terms can go to providers. A first-party cookie tracks trial access.")
+        html=html.replace("No external research.","Only approved public terms may be researched.")
+        html=html.replace("No. Fictional examples and pasted text use the same rules.",
+                          "Only with approval. Fictional examples can use your trial.")
+        html=html.replace("select Analyze text. The server checks warning signs without contacting providers.",
+                          "choose rules only or review the public search terms if research is available.")
     return html

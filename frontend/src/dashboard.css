@@ -301,3 +301,9 @@ progress::-moz-progress-bar{background:var(--bar)}
   #theme{margin-left:auto}
   #service{justify-content:space-between}
 }
+#rulesChoice{display:flex;align-items:center;gap:8px;margin-top:12px}
+#rulesOnly{width:17px;height:17px;flex:none;accent-color:var(--bar)}
+#invitation{margin-top:12px;font-size:14px}
+#invitation label{display:block;margin:10px 0}
+#invitation summary{cursor:pointer}
+#redeem{border:1px solid var(--line);border-radius:8px;padding:8px 12px}
