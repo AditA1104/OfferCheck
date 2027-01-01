@@ -239,6 +239,11 @@ class Cases(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status,200)
         self.assertEqual(json.loads(body)["usage"]["remaining"],5)
         cookie=headers[b"set-cookie"].split(b";")[0]
+        self.assertTrue(json.loads(body)["verify_cookie"])
+        self.assertEqual((await post("/access",dict(verify="trial")))[0],403)
+        self.assertEqual((await post("/access",dict(verify="trial"),cookie))[0],204)
+        self.assertEqual((await post("/access",dict(verify="invitation"),cookie))[0],403)
+        self.assertNotIn(b"set-cookie",(await post("/access",{},cookie))[1])
         self.assertIn(b"HttpOnly",headers[b"set-cookie"])
         self.assertIn(b"Secure",headers[b"set-cookie"])
         data=dict(SAMPLE,mode="live",request_id=secrets.token_hex(16),approved_limit=5)

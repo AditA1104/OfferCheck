@@ -93,7 +93,8 @@
         </div>
         <div id="drop">
           <div id="editor">
-            <textarea id="message" aria-label="Recruitment email or offer text" maxlength="8000" placeholder="Paste the full recruitment email here…&#10;&#10;Include a sender domain and redacted subject if available." spellcheck="false" autocorrect="off"></textarea>
+            <textarea id="message" aria-describedby="parseStatus" aria-label="Recruitment email or offer text" maxlength="8000" placeholder="Paste the full recruitment email here…&#10;&#10;Include a sender domain and redacted subject if available." spellcheck="false" autocorrect="off"></textarea>
+            <button type="button" id="extractDetails" hidden>Extract details</button>
             <div class="row meta"><span id="parseStatus" role="status">Awaiting input</span><span id="length">0 / 8,000</span></div>
           </div>
           <div id="upload" hidden>
@@ -122,7 +123,7 @@
           <label>Location <small>Local only</small><span><i data-icon="pin"></i><input id="location" maxlength="100" placeholder="City, region or remote"></span></label>
           <label class="wide archive"><input type="checkbox" id="archive">Older email · skip current vacancy searches</label>
         </fieldset>
-        <button class="primary" id="start" disabled><i data-icon="scan"></i><span id="cta">Run investigation</span><i data-icon="arrow"></i></button>
+        <button class="primary" id="start" aria-describedby="modeNote" disabled><i data-icon="scan"></i><span id="cta">Run investigation</span><i data-icon="arrow"></i></button>
         <p id="capacity" hidden></p>
         <label id="rulesChoice" hidden><input id="rulesOnly" type="checkbox"> Use rules only and save my trial</label>
         <details id="invitation" hidden>
@@ -131,7 +132,7 @@
           <button type="button" id="redeem">Check invitation</button>
           <p id="inviteStatus" role="status"></p>
         </details>
-        <p id="modeNote">Checking research availability…</p>
+        <p id="modeNote" role="status">Checking research availability…</p>
       </section>
     </div>
   </form>

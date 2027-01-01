@@ -33,6 +33,10 @@ def create():
 def public_page(html, pilot=False):
     # Apply public copy before first paint, including when JavaScript fails.
     html=html.replace('<html lang="en">','<html lang="en" data-hosted="true">')
+    html=html.replace('name="referrer" content="no-referrer"', 'name="referrer" content="same-origin"')
+    html=html.replace("Details fill in as you paste. Check and correct them here.",
+                      "Select Extract details after redacting, or enter public details manually.")
+    html=html.replace("Paste email","Paste redacted text")
     html=html.replace('id="image"','id="image" hidden')
     html=html.replace('Paste the full recruitment email here…','Paste redacted text here…')
     html=html.replace('Paste an email, enter details or import a supported file locally.',
@@ -50,7 +54,7 @@ def public_page(html, pilot=False):
     html=re.sub(r'Examples are fictional.*?</p>',
                 'No. Fictional examples and pasted text use the same rules.</p>',html)
     html=re.sub(r'<div class="privacy">.*?</div></div>','',html)
-    html=html.replace('<form id="details"', '''<div class="nextAction" role="note">Hosted analysis · Text is sent to this server as you type. Remove names, email addresses, IDs, payment details and private links before pasting. No external research.</div>
+    html=html.replace('<form id="details"', '''<div class="nextAction" role="note">Hosted analysis · Text is sent to this server only when you select Extract details or submit for analysis. Remove names, email addresses, IDs, payment details and private links before pasting. No external research.</div>
   <form id="details"''')
     html=re.sub(r'Paste the entire email.*?</p>',
                 'Paste redacted English text. Review the extracted details and select Analyze text. The server checks warning signs without contacting providers.</p>',html)

@@ -307,3 +307,16 @@ progress::-moz-progress-bar{background:var(--bar)}
 #invitation label{display:block;margin:10px 0}
 #invitation summary{cursor:pointer}
 #redeem{border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+#extractDetails{border:1px solid var(--line);border-radius:8px;padding:9px 14px;margin-top:8px}
+.jump{display:inline-flex;margin:0 5px;padding:4px 6px;text-decoration:underline;text-underline-offset:3px;color:var(--teal)}
+.finding summary:focus-visible,.jump:focus-visible,#extractDetails:focus-visible{outline:3px solid var(--teal);outline-offset:3px}
+.finding,.evidenceGroup{scroll-margin-block:32px}
+#rows .inside,#rows .pair>*,#modeNote,#diagnostic{overflow-wrap:anywhere;min-width:0}
+@media(max-width:560px){
+  #tabs button{min-height:44px;white-space:normal}
+  #extractDetails,#start{width:100%;min-height:44px}
+  #actions,.exports{flex-wrap:wrap}
+  .jump,#reconnect,#stop{min-height:44px}
+  #results .panel{min-width:0}
+  #results.running #activity{max-height:48vh;overflow:auto}
+}

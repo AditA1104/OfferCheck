@@ -262,11 +262,20 @@ def create_app(live=False, contextual=False, *, limits=Limits(), ledger=None, fi
     if pilot:
         @app.post("/access")
         async def access(request: Request, body: dict):
+            cookie=request.cookies.get(COOKIE,"")
+            if set(body)=={"verify"} and body["verify"] in ("trial","invitation"):
+                try:
+                    visitor,_=pilot.identify(cookie)
+                except Denied:
+                    return error(403)
+                if visitor.invited != (body["verify"]=="invitation"):
+                    return error(403)
+                return Response(status_code=204,headers=private)
             code=body.get("code","")
             if set(body)-{"code"} or not isinstance(code,str) or len(code)>128:
                 return error(422)
             try:
-                visitor,token=pilot.identify(request.cookies.get(COOKIE,""),code)
+                visitor,token=pilot.identify(cookie,code)
             except Denied:
                 if code:
                     return error(403)
@@ -279,9 +288,10 @@ def create_app(live=False, contextual=False, *, limits=Limits(), ledger=None, fi
             except sqlite3.Error:
                 return error(503)
             reply=JSONResponse(dict(usage=usage,execution_limit=pilot.limits.investigation,
-                                    invitations=bool(pilot.invites)),headers=private)
-            reply.set_cookie(COOKIE,token,secure=True,httponly=True,samesite="strict",
-                             path="/",max_age=30*86400)
+                                    invitations=bool(pilot.invites),verify_cookie=cookie!=token),headers=private)
+            if cookie!=token:
+                reply.set_cookie(COOKIE,token,secure=True,httponly=True,samesite="strict",
+                                 path="/",max_age=30*86400)
             return reply
 
     @app.post("/investigate")

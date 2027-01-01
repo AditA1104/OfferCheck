@@ -141,6 +141,10 @@ assert.ok(el('printText').textContent.includes('90/100'));
 assert.ok(!el('printText').textContent.includes('private-marker'));
 assert.ok(el('steps').querySelector('.why'));
 assert.ok(el('rows').querySelector('details'));
+const jump=el('summary').querySelector('.jump');
+assert.ok(jump);
+jump.onclick();
+assert.ok(el('rows').children.some(row=>row.open && row.textContent.includes(jump.textContent.split(' ')[1])));
 assert.ok(el('summary').textContent.includes('Mumbai'));
 assert.ok(el('summary').textContent.includes('Critical risk'));
 for(const id of ['summary','printText']) {
@@ -396,8 +400,11 @@ el('company').oninput();
 el('message').value='Replacement';
 el('message').oninput({inputType:'insertFromPaste'});
 assert.equal(el('company').value,'');
-assert.equal(el('start').disabled,true);
-await timers.shift().fn();
+assert.equal(timers.length,0);
+assert.equal(extracts,1);
+assert.match(el('parseStatus').textContent,/Draft/);
+await el('extractDetails').onclick();
+assert.equal(extracts,2);
 await el('details').onsubmit({preventDefault(){}});
 assert.equal(el('connection').textContent,'Disconnected');
 await el('reconnect').onclick();
@@ -425,6 +432,21 @@ globalThis.fetch=async()=>({ok:true,json:async()=>({...capability,hosted:false,l
 await el('reconnect').onclick();
 assert.equal(el('start').disabled,true);
 assert.match(el('diagnostic').textContent,/Unexpected/);
+let coldCalls=0;
+globalThis.fetch=async path=>{
+  assert.equal(path,'/health');
+  if(++coldCalls<3) return {ok:true,status:200,headers:{get:()=> 'text/html'}};
+  return {ok:true,json:async()=>({...capability,hosted:true,live_available:false})};
+};
+await el('reconnect').onclick();
+for(const delay of [15000,45000]) {
+  const next=timers.shift();
+  assert.equal(next.ms,delay);
+  assert.match(el('diagnostic').textContent,/waking up/);
+  await next.fn();
+}
+assert.equal(el('connection').textContent,'Hosted rules');
+assert.equal(coldCalls,3);
 globalThis.setTimeout=realTimer;
 globalThis.clearTimeout=realClear;
 console.log('Passed: bounded probes, reconnect, scenario refresh, replacement paste and no replay.');
@@ -489,3 +511,20 @@ assert.equal(el('cta').textContent,'Analyze text');
 assert.match(el('modeNote').textContent,/database unavailable/);
 assert.equal(hostedCalls.filter(path=>path==='/investigate').length,1);
 console.log('Passed: hosted trial, optional invitation, consent, execution cap and rules fallback.');
+
+// A rejected first-party cookie must never produce a live CTA.
+const probesOnly=[];
+globalThis.fetch=async(path,options)=>{
+  probesOnly.push(path);
+  if(path==='/health') return {ok:true,json:async()=>({...capability,pilot:true,hosted:true,live_available:false})};
+  assert.equal(path,'/access');
+  if(JSON.parse(options.body).verify) return {ok:false,status:403};
+  return {ok:true,json:async()=>({verify_cookie:true,execution_limit:3,
+    usage:{remaining:3,access:'trial',availability:'ready'}})};
+};
+await el('reconnect').onclick();
+assert.deepEqual(probesOnly,['/health','/access','/access']);
+assert.match(el('modeNote').textContent,/cookie unavailable/);
+assert.equal(el('cta').textContent,'Analyze text');
+assert.equal(el('start').disabled,false);
+console.log('Passed: blocked first-party cookie leaves rules available without trial admission.');

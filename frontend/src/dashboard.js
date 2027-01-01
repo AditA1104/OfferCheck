@@ -236,6 +236,7 @@ function appendFinding(item,mode,parent=$('rows')) {
   } else more.append(node('p',mode==='synthetic' ? 'Demo · No external citation.' : 'No direct public link available.'));
   row.append(head,more);
   parent.append(row);
+  return row;
 }
 function sourceLabel(report) {
   if(report.hosted && report.mode==='live') return report.local_only?
@@ -356,9 +357,26 @@ function render(report) {
     heading,...(report.risk==='Inconclusive'?[]:[meter]),node('strong',coverage(report),'coverage'),
     node('p',report.summary || ''),...((report.inputNotes || []).map(note=>node('p',note,'unverified'))));
   if(report.immediate) box.append(node('div',report.immediate,'nextAction'+(points>=40?' urgent':'')));
+  const destinations=new Map();
+  function indexEvidence(item,group) {
+    const row=appendFinding(item,report.mode,group);
+    destinations.set(item.id,()=>{
+      if(group) group.open=true;
+      row.open=true;
+      row.querySelector('summary').focus();
+      row.scrollIntoView({block:'center'});
+    });
+  }
   const highlights=node('ul',undefined,'highlights');
   for(const k of report.key_findings || []) {
-    highlights.append(node('li',k.text ? k.text+' · '+k.id : (checks[k.check] || k.check)+' unresolved',k.state));
+    const line=node('li',k.text || (checks[k.check] || k.check)+' unresolved',k.state);
+    if(k.id && report.evidence.some(item=>item.id===k.id)) {
+      const jump=node('button','Evidence '+k.id,'jump');
+      jump.type='button';
+      jump.onclick=()=>destinations.get(k.id)?.();
+      line.append(jump);
+    }
+    highlights.append(line);
   }
   const grid=node('div',undefined,'dimensions');
   for(const d of report.dimensions || []) {
@@ -442,12 +460,12 @@ function render(report) {
   }
   for(const items of buckets.values()) {
     if(items.length===1 || report.evidence.length<7) {
-      for(const item of items) appendFinding(item,report.mode);
+      for(const item of items) indexEvidence(item);
       continue;
     }
     const group=node('details',undefined,'evidenceGroup');
     group.append(node('summary',(checks[items[0].check] || items[0].check)+' · '+items.length+' findings'));
-    for(const item of items) appendFinding(item,report.mode,group);
+    for(const item of items) indexEvidence(item,group);
     $('rows').append(group);
   }
   $('title').textContent='Investigation report';
@@ -538,9 +556,20 @@ function init() {
   async function checkAccess(code='') {
     const response=await post('/access',code?{code}:{},'application/json',AbortSignal.timeout(7000));
     if(!response.ok) throw new Error('access',{cause:response.status});
-    applyAccess(await response.json());
+    const data=await response.json();
+    if(data.verify_cookie) {
+      const probe=await post('/access',{verify:data.usage.access},'application/json',AbortSignal.timeout(5000));
+      if(probe.status!==204) throw new Error('access',{cause:'cookie'});
+    }
+    applyAccess(data);
   }
   $('rulesOnly').onchange=()=>select();
+  $('inviteCode').onkeydown=event=>{
+    if(event.key==='Enter') {
+      event.preventDefault();
+      $('redeem').onclick();
+    }
+  };
   $('redeem').onclick=async()=>{
     const code=$('inviteCode').value.trim();
     $('inviteCode').value='';
@@ -552,7 +581,7 @@ function init() {
       $('inviteStatus').textContent='Invitation accepted.';
       $('rulesOnly').checked=false;
     } catch(error) {
-      $('inviteStatus').textContent=error.cause===403?'Invitation not recognized.':'Could not verify access. Refresh status.';
+      $('inviteStatus').textContent=error.cause==='cookie'?'First-party cookies are required for research.':error.cause===403?'Invitation not recognized.':'Could not verify access. Refresh status.';
     } finally {busy=false; select();}
   };
   function controls() {
@@ -561,6 +590,10 @@ function init() {
     $('redeem').disabled=$('reconnect').disabled=checking || busy || pending;
     $('reconnect').textContent=checking?'Connecting…':ready?'Refresh status':'Reconnect';
     $('editor').setAttribute('aria-busy',String(pending));
+    $('extractDetails').hidden=!hosted;
+    $('extractDetails').disabled=!ready || busy || pending || !$('message').value.trim() ||
+      parsed===$('message').value;
+    $('extractDetails').textContent=pending?'Extracting…':'Extract details';
     $('home').disabled=busy;
     $('tryDemo').setAttribute('aria-disabled',String(!examples || busy));
     $('start').disabled=!ready || busy || pending || (mode==='live' && !liveAvailable);
@@ -591,6 +624,9 @@ function init() {
     if(hosted) {
       const reason=({...ledgerErrors,rate:'Rate limit reached. Refresh status in a minute.',
         paused:'Research paused.',budget:'Research allowance used.',reserved:'Capacity reserved.',
+        cookie:'First-party cookie unavailable. Trial access could not be confirmed.',
+        access_denied:'The site blocked the access check. Verify the service address.',
+        database_checked:'Database connected. Research is switched off.',
         billing:'Free-only billing has not been confirmed.',setup:'Research configuration unavailable.',
         configuration:'Live research disabled.'})[availability] || 'Research unavailable.';
       $('modeNote').textContent=mode==='live'?
@@ -627,7 +663,8 @@ function init() {
       $('fieldOrigins').hidden=true; $('origins').replaceChildren();
       $('details').reset(); $('preview').replaceChildren(); spans=[]; programTerms=null; parsed=''; historical=false; year=null; $('analysisNote').textContent='';
       $('annotation').hidden=true; $('parseStatus').textContent='Awaiting input';
-      $('reviewNote').textContent='Details fill in as you paste. Check and correct them here.';
+      $('reviewNote').textContent=hosted?'Select Extract details after redacting, or enter public details manually.':
+        'Details fill in as you paste. Check and correct them here.';
       switchTab('paste');
     }
     current=null;
@@ -701,10 +738,17 @@ function init() {
     }
   }
   for(const id of Object.values(fieldIds)) $(id).oninput=()=>corrected.add(id);
+  $('extractDetails').onclick=()=>{
+    if(hosted && !$('extractDetails').disabled) return extract();
+  };
   $('message').oninput=event=>{
     const empty=!$('message').value.trim();
     invalidate(empty || event?.inputType==='insertFromPaste');
-    count(); pending=!empty && ready; controls();
+    count(); pending=!hosted && !empty && ready; controls();
+    if(hosted && !empty) {
+      $('parseStatus').textContent='Draft in this tab · Remove private details before sending';
+      return;
+    }
     if(!pending) {
       $('parseStatus').textContent=empty?'Awaiting input':'Connect to extract details';
       return;
@@ -853,11 +897,11 @@ function init() {
   $('details').onsubmit=async event=>{
     event.preventDefault();
     if(busy || !ready || !$('results').hidden || mode==='live' && !liveAvailable) return;
-    const message=tab==='manual'?'':$('message').value;
+    const message=tab==='manual' || !$('message').value.trim()?'':$('message').value;
     if(pending) return;
-    if(tab!=='manual' && parsed!==message) {
+    if(message && parsed!==message) {
       await extract();
-      if(!ready || parsed!==message || busy || pending) return;
+      if(!ready || parsed!==message || busy || pending || tab==='manual' || $('workspace').hidden) return;
     }
     const domain=senderDomain($('sender').value) ?? '';
     const offer={company:$('company').value.trim(),title:$('role').value.trim(),
@@ -1051,11 +1095,13 @@ function init() {
     $('connection').textContent='Connecting'; $('connection').className='';
     $('diagnostic').textContent='Checking service · '+(attempt+1)+' of 3';
     select();
-    let status;
+    let status, warming=false;
     try {
       const response=await fetch('/health',{credentials:'omit',redirect:'error',cache:'no-store',
         signal:AbortSignal.timeout(hosted?30000:5000)});
-      if(!response.ok) { status=response.status; throw Error(); }
+      warming=hosted && response.headers?.get('content-type')?.startsWith('text/html') &&
+        (response.ok || response.status===503);
+      if(!response.ok || warming) { status=response.status; throw Error(); }
       const data=await response.json();
       if(data?.ready!==true || data.hosted!==hosted || typeof data.live_available!=='boolean' ||
          (hosted && data.live_available)) throw Error();
@@ -1083,7 +1129,10 @@ function init() {
       invitations=false;
       if(pilot) {
         try { await checkAccess(); }
-        catch(error) { availability=error.cause===429?'rate':'ledger_persistence'; liveAvailable=false; showCapacity(null); }
+        catch(error) {
+          availability=({429:'rate',403:'access_denied',cookie:'cookie'})[error.cause] || 'ledger_persistence';
+          liveAvailable=false; showCapacity(null);
+        }
       }
       ready=true;
       $('connection').textContent=connectionLabel(); $('connection').className='online';
@@ -1091,9 +1140,11 @@ function init() {
       if($('parseStatus').textContent==='Connect to extract details' || $('parseStatus').textContent==='Extraction failed')
         $('parseStatus').textContent='Edit or submit to extract details';
     } catch(error) {
-      const retry=attempt<2 && (!status || status>=500 || status===408);
-      disconnected(problem(error,status)+(retry?' Retrying shortly…':''));
-      if(retry) retryTimer=setTimeout(()=>connect(attempt+1),[1500,4000][attempt]);
+      const retry=attempt<2 && (warming || !status || status>=500 || status===408);
+      const wait=warming?[15000,45000][attempt]:[1500,4000][attempt];
+      const reason=warming?'The host returned a web page instead of service status. It may be waking up.':problem(error,status);
+      disconnected(reason+(retry?' Checking again in '+Math.ceil(wait/1000)+' seconds.':''));
+      if(retry) retryTimer=setTimeout(()=>connect(attempt+1),wait);
     } finally {
       checking=false; select();
     }

@@ -23,6 +23,8 @@ class Hosted(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("Text is sent to this server",body)
                 self.assertNotIn("Processed on this device",body)
                 self.assertIn('data-hosted="true"',body)
+                self.assertIn('name="referrer" content="same-origin"',body)
+                self.assertNotIn('as you type',body)
             if path=="/health":
                 state=json.loads(body)
                 self.assertTrue(state["hosted"] and state["ready"])
