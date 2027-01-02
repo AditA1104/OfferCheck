@@ -2,6 +2,22 @@
 
 These instructions apply only to a separately approved pilot service. Keep the submitted service, main branch, render.yaml and static demo unchanged. The original deployment instructions describe the rules-only release.
 
+## Current operator checklist
+
+The database has already been initialized. Skip the setup sections. Use only the separate pilot on branch `post-submission/phase-2`. Keep the database gate disabled, `HOSTED_RESEARCH=check`, `FREE_ONLY_CONFIRMED=no` and the provider key absent.
+
+1. From the isolated checkout run the following checks. The first uses a disposable PostgreSQL cluster. The second checks the deployed pilot over HTTPS, sends only a fixed fictional rules case, and stops if research is configured. It never sends an invitation or provider request.
+
+   ```sh
+   cd /Users/adit/Developer/Quackathon/OfferCheck/post-submission
+   env -i PATH=/opt/homebrew/opt/postgresql@18/bin:/usr/bin:/bin .venv/bin/python -I -B backend/postgres_integration.py &&
+   env -i PATH=/usr/bin:/bin .venv/bin/python -I -B backend/pilot_smoke.py
+   ```
+
+2. Check the account limits below. Record only the expiry with timezone, remaining free credits, enforced stop, refill status, worst-case cost and Render expiry. Include MCP setup, search, execution and failed or timed-out requests. Require a known upper bound for five searches and five executions plus setup. No account evidence means no activation.
+3. After approval deploy the audited revision to the pilot only, keeping the flags above. Repeat the smoke check and verify the revision in Render Events. At 320px and desktop widths check navigation, extraction, corrections, keyboard focus, results, interrupted connections and refresh without resubmission. A startup check cannot establish continuing database availability.
+4. Stop until the one-case window and cost cap are explicitly approved. Follow [live acceptance](#future-live-acceptance) only after approval.
+
 ## Go or no-go
 
 1. Confirm eligibility and separate approval for resources, deployment and each live test. Confirm workspace free capacity, no automatic charges for bandwidth or build minutes, and the provider's enforced free-only cutoff with paid overages and auto-refill disabled for **all five routes**. If any item is uncertain, leave research off. No live test or provider balance check is part of setup.
@@ -74,10 +90,11 @@ Set these under the **pilot web service → Environment**. Use secret values onl
 | CREDITS_EXPIRE_AT | Leave unset until the operator verifies expiration with Produck. Set to a conservative UTC cutoff in Unix seconds before credit expiry. Required only for live mode. |
 | VISITOR_SIGNING_KEY | Stable signing key from step 2. Use the original value, not its digest. |
 | GLOBAL_EXECUTIONS | 20 in this example. The lower of this value and the database ceiling applies. |
-| CASE_EXECUTIONS | 5 in this example, range 1–12 |
-| INVITE_EXECUTIONS | 10 in this example, lifetime allowance per code |
+| CASE_EXECUTIONS | 5 maximum in hosted research |
+| INVITE_EXECUTIONS | 5 for the invitation window |
 | RUNS_PER_MINUTE | 3 in this example, global rolling minute, range 1–30 |
-| INVITE_DIGESTS | Optional comma-separated lowercase SHA-256 digests of independent random high-entropy codes, no spaces. Hash the exact code text. Leave empty to disable invitations. |
+| PILOT_STAGE | invite by default. limited requires separate approval. |
+| INVITE_DIGESTS | Exactly one lowercase SHA-256 digest for invite mode. Unset in check and limited modes. |
 | PRODUCK_API_KEY | Backend runtime only, configure only when separately authorized. Never test by printing it. |
 
 Render supplies PORT and RENDER_EXTERNAL_HOSTNAME. The existing backend requires the Render hostname. No uploads, native AI or external provider access are needed for rules analysis.
@@ -99,16 +116,21 @@ done
 
 ### Future live acceptance
 
-- Keep policy.enabled at 0. Only after confirmed credit expiry, free-only controls and authorization, enter the cutoff and provider credential directly in the pilot Environment and set FREE_ONLY_CONFIRMED to yes and HOSTED_RESEARCH to on. Check the service reports pilot capability. The dashboard requests POST /access on the same origin with an empty JSON object. It should report paused. GET /health never allocates a trial or performs a database or provider check. Missing driver, invalid configuration, a bad signing key, database failure or exhausted limits must leave rules usable.
-- For a separately approved controlled test, keep trial at 0 and issue one invitation. Use an approved synthetic public subject. As database owner enable the gate only for the approved window. Enable anonymous trials only after the test succeeds and a public pilot is authorized. A changed trial ceiling includes earlier anonymous usage.
+1. Leave the owner gate disabled. Generate a unique 64-character random lowercase hex invitation in a local password manager. Compute its SHA-256 digest locally over the exact ASCII text without a newline. Never use a web hashing service. Give only the operator the code. Supply only its digest to Render.
+2. In one pilot environment update set `PILOT_STAGE=invite`, `INVITE_DIGESTS` to the digest, `CASE_EXECUTIONS=5`, `INVITE_EXECUTIONS=5`, `CREDITS_EXPIRE_AT` to the **earliest** of the approved window end, database policy expiry and verified credit expiry less a safety margin (UTC Unix seconds). Set the provider key directly as a secret, `FREE_ONLY_CONFIRMED=yes` and `HOSTED_RESEARCH=on`. Keep all existing database restrictions, signing key and global limits. Confirm /health shows pilot true and the dashboard reports paused. Never rely on live_available alone.
+3. Using an approved owner session with verified TLS and restricted networking, enable just the unused pilot policy. Require exactly one returned row. On uncertainty pause immediately. Never put the owner credential in the application.
 
 ```sql
-UPDATE offercheck.policy SET trial=0, enabled=1 WHERE id=1;
--- Later, only after public trial approval for this example allocation
-UPDATE offercheck.policy SET trial=10 WHERE id=1;
+UPDATE offercheck.policy SET enabled=1
+WHERE current_database()='offercheck_2uq9' AND id=1 AND enabled=0
+  AND trial=0 AND ceiling=20 AND expires>EXTRACT(EPOCH FROM clock_timestamp())+120
+  AND NOT EXISTS (SELECT 1 FROM offercheck.runs)
+RETURNING ceiling, trial, to_timestamp(expires);
 ```
 
-- Anonymous access permits one admitted investigation per signed first-party browser cookie. Clearing cookies can create a new identity. The shared anonymous ceiling, global ceiling, minute limit and two concurrent live runs still apply. Each invitation shares one allowance across browsers and admits at most one run per rolling minute. Remove its digest to revoke future admissions. A trial is consumed on admission even if cancelled. Unused execution holds are released on normal completion or cancellation.
+4. Verify an uninvited browser shows rules only. On the operator device redeem the code, paste only the GSoC case below and confirm Google as organizer, review the public preview and approve once. The invitation controls admission, not the subject. Keep it private. One admission consumes the window even across cancellation, code changes or restart. Immediately pause using the SQL below, including after any interruption. Compare actual search and execution counts with the credit delta. Verify citation dates, official employer ownership and exact listing relevance. A company match cannot authenticate a sender. A missing listing is inconclusive. Add sanitized claim-level regression cases only after reviewing real evidence.
+5. Keep anonymous access closed until separate approval and full reconciliation. Later remove the digest, switch to `PILOT_STAGE=limited` while paused and set a separately approved database trial ceiling of 1–5 with an approved cutoff. The same trial number independently bounds anonymous admissions, discoveries and executions. One active run at a time, one admission per signed cookie, no unresolved executions and a settled invitation with a completed execution are required. Cookie deletion does not reset the shared ceilings. A completed execution alone does not establish evidence quality.
+
 - Use **Refresh status** after capacity changes. No investigation is automatically retried. A cancelled or disconnected dispatch may already have reached a provider. Never rerun an ambiguous submission. Verify provider billing separately.
 - Immediate stop as owner
 
@@ -125,7 +147,11 @@ The gate blocks new admissions and subsequent search and execution authorization
 Only pseudonymous keyed digests, provider names, stages, timestamps and accounting counters enter the application tables. No raw invite codes, messages, sender details, IP addresses, public queries or provider bodies are stored there. Hosting infrastructure may retain operational metadata. Retire the isolated pilot after reconciliation under the approved retention policy.
 
 
-## Rollback
+## Production release and rollback
+
+Record the pilot revision, previous rules-only revision, policy expiry and aggregate counts. Require the full offline suite, real PostgreSQL tests, disabled hosted smoke check, mobile checks, reconciled invitation and separate release approval. Promote the exact reviewed revision with research disabled first. Keep a single writer service and the original ledger. Never attach a second active deployment or reset usage. A temporary free database cannot support persistent research beyond expiry. Keep production rules-only unless durable free accounting and spending controls are confirmed. Changes to main and the submitted service require separate approval.
+
+Treat an unexpected debit, wrong access state, missing accounting, transport failure or disclosure as a stop condition. Use [Render rollback](https://render.com/docs/rollbacks) only after stopping research.
 
 First pause the database gate, then turn the pilot flags off. Preserve outstanding holds and all accounting rows. Use the pilot service Events page to roll back to its previous verified **rules-only** deploy, or suspend the pilot if none exists. Confirm that /health reports live_available=false and pilot=false. Leave the submitted service at 49bb5f9. A code rollback must never restore an old quota snapshot.
 
@@ -142,6 +168,24 @@ No live acceptance results have been collected. Record only revision, environmen
 | Anonymous pilot | With public access separately approved, a fresh visitor can review terms without an invitation. Exhausted, interrupted or cookie-blocked sessions retain rules access. Confirm one trial per cookie and the persistent global ceiling. |
 
 For the Chrome discrepancy, compare the status category and response type of GET /health and the outcome of POST /access in **authorized isolated profiles**. An HTML loading page, a failed network request, a rejected origin and an unavailable cookie are different failures. Check a normal fresh profile first. Do not open personal profiles, bypass browser protections, or repeat an investigation. Confirm small-screen navigation, keyboard focus and evidence links on the authorized pilot.
+
+### First controlled case
+
+Use this synthetic input once, only during the authorized invitation window.
+
+```text
+Program: Google Summer of Code
+Organizer: Google
+Open-source contributor program. Apply via https://summerofcode.withgoogle.com/
+```
+
+The supplied URL is a claim. Never crawl it automatically. Review the preview for the program name and organizer only, with no sender, private URLs or personal identifiers. Stop if extraction or public terms are incorrect. Compare the actual provider excerpts against the [program homepage](https://summerofcode.withgoogle.com/) and [Google FAQ](https://developers.google.com/open-source/gsoc/faq). Record program description and exact application channel separately. An organizer match cannot establish current enrollment, eligibility, payment terms or an open application cycle. Do not use the offline fixture as proof. If discovery misses the homepage, check the search domain scope before changing evidence rules.
+
+Next, only with separate approval and an independently reviewed allowance, check Harvard CS50x material access versus certificate fees, then a fictional Google recruitment fee request from a mismatched test domain. Keep the sender and fee language out of outbound searches. The initial gate deliberately excludes these follow-ups. Never delete a run to regain an invitation.
+
+### Portfolio release
+
+After pilot acceptance and final approval, verify the original service still tracks main at the approved base. Fast-forward only if main remains an ancestor of the reviewed commit. If either branch changed, stop for review. Manually deploy the reviewed revision to the existing service, retaining its hostname, free plan and existing render.yaml. Use HOSTED_RESEARCH=off and FREE_ONLY_CONFIRMED=no with no database or provider secrets on the original service. Confirm hosted=true, pilot=false, live_available=false, then check assets, extraction and a fictional fee warning. The pilot-specific smoke script deliberately requires database_checked and must not be used on the original URL. If any check fails, roll the original service back to its recorded previous deploy with research off. No database migration is part of this release.
 
 ### Research cases awaiting authorization
 

@@ -69,7 +69,12 @@ PARTNER_DOMAINS = {"IBM":"ibm.com","Deloitte":"deloitte.com","Infosys":"infosys.
                    "Oracle":"oracle.com","Cognizant":"cognizant.com"}
 for brand, root in PARTNER_DOMAINS.items():
     PUBLIC_HOSTS.update({root:brand,"www."+root:brand})
-PUBLIC_PAGES = frozenset()
+# Exact program publications, never a wildcard for withgoogle.com or developer content.
+PUBLIC_PAGES = frozenset({
+    ("Google","Google","https://summerofcode.withgoogle.com/"),
+    ("Google","Google","https://summerofcode.withgoogle.com"),
+    ("Google","Google","https://developers.google.com/open-source/gsoc/faq"),
+})
 
 
 @dataclass(frozen=True)

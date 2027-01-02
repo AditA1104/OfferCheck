@@ -46,3 +46,31 @@ class Hosted(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await post("/extract",{},b"https://untrusted.invalid"))[0],403)
             self.assertEqual((await post("/ocr",{}))[0],404)
             client.assert_not_called()
+
+
+class Smoke(unittest.TestCase):
+    def test_disabled_pilot_only(self):
+        import asyncio
+        import pilot_smoke
+
+        host=pilot_smoke.HOST.encode()
+        from offercheck.api import create_app
+        app=create_app(
+            hosted_host=host.decode(),pilot_reason="database_checked")
+        paths=[]
+        def local(path,mime,data=None):
+            paths.append(path)
+            if path=="/investigate":
+                self.assertEqual(data["mode"],"local")
+            status,headers,body=asyncio.run(request(path,data,app=app,host=host,origin=b"https://"+host))
+            self.assertEqual(status,200)
+            self.assertTrue(headers[b"content-type"].decode().startswith(mime))
+            return body
+        with patch.object(pilot_smoke,"fetch",local),patch("builtins.print"):
+            pilot_smoke.check()
+        self.assertEqual(paths,["/health","/","/dashboard.css","/dashboard.js","/extract","/investigate"])
+        with patch.object(pilot_smoke,"fetch",return_value=json.dumps(
+                dict(ready=True,hosted=True,pilot=True,live_available=False))) as fetch:
+            with self.assertRaises(ValueError):
+                pilot_smoke.check()
+            fetch.assert_called_once_with("/health","application/json")

@@ -57,6 +57,29 @@ class Regression(unittest.IsolatedAsyncioTestCase):
             for suffix in ("?token=x","/../admin","/forms","/apply","/file.pdf","/login"):
                 self.assertFalse(approved_page(PublicPage(page.url+suffix,owner),EMPLOYERS[0]))
 
+    async def test_gsoc_exact_publication_only(self):
+        from offercheck.research import publisher
+        from offercheck.providers import link
+        home="https://summerofcode.withgoogle.com/"
+        faq="https://developers.google.com/open-source/gsoc/faq"
+        google=next(e for e in EMPLOYERS if e.brand=="Google")
+        for url in (home,faq,home+"apply",faq+"/unrelated",home+"login",
+                    "https://summerofcode.withgoogle.com.example.org/"):
+            expected=url in (home,faq)
+            self.assertEqual(bool(link(url) and publisher(link(url).hostname,url)=="Google"),expected)
+            self.assertEqual(approved_page(PublicPage(url,"Google"),google),expected)
+        class Synthetic(Demo):
+            def execute(self,session,provider,employer,role,target,fallback):
+                if provider=="exa":
+                    return {"results":[dict(title="Google Summer of Code",url=home,
+                        text="Google Summer of Code is an open source program. Apply via this site.")]}
+                return {"companies":[],"data":[],"results":[]}
+        message=("Program: Google Summer of Code\nOrganizer: Google\n"
+                 "Open-source contributor program. Apply via "+home)
+        result=await Investigation(Synthetic(),lambda _:None,budget=5).run("Google","",message=message)
+        checks={i["check"] for i in result["evidence"] if i["state"]=="supported" and i.get("publisher")=="summerofcode.withgoogle.com"}
+        self.assertTrue({"program","channel"}<=checks,checks)
+
     async def test_program_after_directory_miss(self):
         url="https://careers.microsoft.com/v2/global/en/students/explore.html"
         text="Explore Microsoft Internship. Duration: 12 weeks. Apply via "+url

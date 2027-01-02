@@ -3,7 +3,7 @@ from datetime import date
 import re
 
 from .assessment import EMPLOYERS, normalize, finding
-from .providers import link, PublicPage, approved_page, PUBLIC_HOSTS
+from .providers import link, PublicPage, approved_page, PUBLIC_HOSTS, PUBLIC_PAGES
 from .language import economics
 from .opportunity import FREE_ACCESS, OPTIONAL_CERT
 
@@ -23,7 +23,10 @@ def mentions(text, value):
     return bool(value and re.search(r"(?<!\w)"+re.escape(normalize(value))+r"(?!\w)",normalize(text)))
 
 
-def publisher(host):
+def publisher(host, url=None):
+    for _,owner,publication in PUBLIC_PAGES:
+        if url==publication and link(publication).hostname==host:
+            return owner
     return PUBLISHERS.get(host) or PUBLIC_HOSTS.get(host) or next((e.brand for e in EMPLOYERS
         if host in (e.domain,"www."+e.domain)),None)
 
@@ -61,7 +64,7 @@ def compare(agent, row, provider):
         return []
     host=url.hostname
     body=excerpt(row)
-    owner=publisher(host)
+    owner=publisher(host,row["url"])
     brand=agent.employer.brand
     if owner and normalize(owner).removesuffix(" university")==normalize(brand).removesuffix(" university"):
         owner=brand

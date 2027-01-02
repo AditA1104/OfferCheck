@@ -253,7 +253,7 @@ def create_app(live=False, contextual=False, *, limits=Limits(), ledger=None, fi
         remaining = usage["remaining"] if usage else 0
         return JSONResponse({"ready": True, "pilot":bool(pilot), "hosted": bool(hosted_host), "ocr": not hosted_host and ingestion.available(), "pdf": not hosted_host and ingestion.pdf_available(),
                              "samples": SAMPLES, "live_available": remaining > 0, "usage": usage,
-                             "execution_limit": limits.investigation,
+                             "execution_limit": pilot.limits.investigation if pilot else limits.investigation,
                              "availability": ("ready" if remaining else disabled_reason if not live else
                                               failure if not usage else "reserved" if usage["reserved"] else "budget"),
                              "companies": [e.brand for e in EMPLOYERS], "roles": ROLES},

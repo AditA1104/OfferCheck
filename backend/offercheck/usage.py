@@ -186,6 +186,10 @@ class Permit:
                 raise Denied(409)
             if stage not in ("search", "execute"):
                 raise Denied(409)
+            if stage == "search" and q(
+                    "SELECT COUNT(*) FROM calls WHERE run=? AND stage='search'",
+                    (self.key,)).fetchone()[0] >= self.budget:
+                raise Denied(403)
             if stage == "execute":
                 if not fingerprint or q("""SELECT 1 FROM calls WHERE stage='execute' AND
                         ((fingerprint=? AND (done=0 OR run=?)) OR (run=? AND provider=? AND done=0))""",

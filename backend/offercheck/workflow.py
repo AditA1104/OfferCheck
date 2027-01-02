@@ -64,7 +64,7 @@ class Investigation:
                 self.links.setdefault(item["source"],set()).add(value)
                 host=parsed.hostname
                 item["publisher"]=host
-                owner=publisher(host)
+                owner=publisher(host,value)
                 reviewed=bool((owner and approved_page(PublicPage(value,owner),self.employer))
                               or (item["source"]=="gleif" and host=="api.gleif.org"
                                   and re.fullmatch(r"/api/v1/lei-records/[A-Z0-9]{20}",parsed.path)))

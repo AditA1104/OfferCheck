@@ -54,15 +54,23 @@ def configure(env):
         limits=Limits(investigation=int(env["CASE_EXECUTIONS"]),session=int(env["INVITE_EXECUTIONS"]),
                       application=int(env["GLOBAL_EXECUTIONS"]),concurrency=2,
                       per_minute=int(env.get("RUNS_PER_MINUTE","4")))
+        stage=env.get("PILOT_STAGE","invite")
+        if mode=="on":
+            if stage=="invite":
+                if len(invites)!=1 or limits.investigation>5 or "," in env["INVITE_DIGESTS"]:
+                    return None
+            elif stage!="limited" or invites or limits.investigation>5:
+                return None
         connect=postgres(env["PILOT_DATABASE_HOST"],env["PILOT_DATABASE_PASSWORD"],
                          env.get("PILOT_DATABASE_NAME","offercheck"))
-        return Pilot(connect,bytes.fromhex(raw),limits,invites,cutoff=cutoff)
+        return Pilot(connect,bytes.fromhex(raw),limits,invites,cutoff=cutoff,stage=stage)
     except Exception:
         return None  # no secrets or driver diagnostics in logs
 
 
 class Pilot:
-    def __init__(self,connect,key,limits,invites=(),*,cutoff=None):
+    def __init__(self,connect,key,limits,invites=(),*,cutoff=None,stage=None):
+        self.stage=stage
         self.cutoff=cutoff
         self.connect,self.key,self.limits,self.invites=connect,key,limits,invites
         # Refuse a new signing key against an existing ledger. Otherwise previously
@@ -103,6 +111,14 @@ class Pilot:
                     raise ValueError
                 if self.cutoff is not None:
                     ceiling,trial,enabled,expires,now=row
+                    # The operator and the database must agree on the rollout stage.
+                    if self.stage=="invite" and trial!=0:
+                        enabled=0
+                    if self.stage=="limited" and (not 0<trial<=5 or not query(
+                            """SELECT 1 FROM runs WHERE invited=1 AND active=0 AND held=0
+                               AND EXISTS(SELECT 1 FROM calls WHERE run=runs.id AND stage='execute' AND done=1)"""
+                            ).fetchone()):
+                        enabled=0
                     row=(ceiling,trial,enabled,min(expires,self.cutoff),now)
                 yield query,row
         except Denied:
@@ -137,17 +153,35 @@ class Visitor:
             return q("""SELECT COALESCE(SUM(held),0),COUNT(*),MAX(started),
                      CAST(COALESCE(SUM((SELECT COUNT(*) FROM calls WHERE run=runs.id
                      AND stage='execute')),0) AS BIGINT) FROM runs WHERE """+condition,args).fetchone()
-        held,_,_,spent=usage("1=1")
+        held,total_runs,_,spent=usage("1=1")
         personal,count,last,used=usage("session=?",(self.session,))
         available=max(0,ceiling-held-spent)
         allowance=self.limits.session if self.invited else self.limits.investigation
         left=max(0,allowance-personal-used)
+        blocked=False
         if not self.invited:
-            reserved,_,_,attempts=usage("invited=0")
+            reserved,admissions,_,attempts=usage("invited=0")
+            if self.pilot.stage=="limited":
+                # Cookie resets and search-only failures must not create endless runs.
+                searches=q("""SELECT COUNT(*) FROM calls JOIN runs ON runs.id=calls.run
+                              WHERE invited=0 AND stage='search'""").fetchone()[0]
+                active=q("SELECT COUNT(*) FROM runs WHERE active=1").fetchone()[0]
+                unresolved=q("SELECT COUNT(*) FROM calls WHERE stage='execute' AND done=0").fetchone()[0]
+                blocked=bool(active or unresolved)
+                if admissions>=trial:
+                    left=0
+                left=min(left,max(0,trial-searches))
             left=0 if count else min(left,max(0,trial-reserved-attempts))
         reason="ready"
         if not enabled or now>=expires:
             reason="paused"
+        elif self.pilot.stage=="invite" and total_runs:
+            # The policy row lock serializes this count with the admission insert.
+            reason="spent"
+        elif self.pilot.stage=="invite" and not self.invited:
+            reason="invite_required"
+        elif blocked:
+            reason="reserved"
         elif not min(left,available):
             reason="reserved" if held else "budget"
         elif q("SELECT COUNT(*) FROM runs WHERE active=1").fetchone()[0]>=self.limits.concurrency:

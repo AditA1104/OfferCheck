@@ -57,6 +57,68 @@ class Cases(unittest.IsolatedAsyncioTestCase):
         self.store.db.execute("INSERT INTO policy VALUES(1,10,6,1,9999,?)",(self.pilot.tag,))
         self.store.db.commit()
 
+    def test_single_admission_survives_cancellation_and_restart(self):
+        def restart():
+            return Pilot(self.store.connect,self.pilot.key,self.pilot.limits,
+                         self.pilot.invites,cutoff=int(time.time())+600,stage="invite")
+        pilot=restart()
+        visitor=pilot.identify("",self.code)[0]
+        self.assertEqual(visitor.status()["availability"],"paused")
+        self.store.db.execute("UPDATE policy SET trial=0")
+        self.store.db.commit()
+        guest=pilot.anonymous()[0]
+        self.assertEqual(guest.status()["availability"],"invite_required")
+        with self.assertRaises(Denied):
+            guest.begin("a",{},1)
+        permit=visitor.begin("b",{},1)
+        permit.dispatch("Exa","search")
+        with self.assertRaises(Denied):
+            permit.dispatch("GLEIF","search")
+        permit.finish()
+        self.store.now+=120
+        other=restart().identify("",self.code)[0]
+        self.assertEqual(other.status()["availability"],"spent")
+        with self.assertRaises(Denied):
+            other.begin("c",{"company":"Example"},1)
+
+    def test_concurrent_invite_sessions_share_one_admission(self):
+        self.store.db.execute("UPDATE policy SET trial=0")
+        self.store.db.commit()
+        def attempt(i):
+            pilot=Pilot(self.store.connect,self.pilot.key,self.pilot.limits,
+                        self.pilot.invites,cutoff=int(time.time())+600,stage="invite")
+            try:
+                return pilot.identify("",self.code)[0].begin(str(i),{"company":str(i)},1)
+            except Denied:
+                return None
+        with ThreadPoolExecutor(8) as workers:
+            admitted=list(filter(None,workers.map(attempt,range(8))))
+        self.assertEqual(len(admitted),1)
+        admitted[0].finish()
+
+    def test_public_stage_needs_completed_invite_and_bounds_discovery(self):
+        public=Pilot(self.store.connect,self.pilot.key,self.pilot.limits,
+                     cutoff=int(time.time())+600,stage="limited")
+        def trial(n):
+            self.store.db.execute("UPDATE policy SET trial=?",(n,))
+            self.store.db.commit()
+        trial(1)
+        self.assertEqual(public.anonymous()[0].status()["availability"],"paused")
+        trial(0)
+        invite=self.pilot.identify("",self.code)[0].begin("first",{},1)
+        invite.dispatch("Exa","execute","test")
+        invite.complete("Exa")
+        invite.finish()
+        self.store.now+=120
+        self.assertEqual(public.anonymous()[0].status()["availability"],"paused")
+        trial(1)
+        run=public.anonymous()[0].begin("second",{"company":"Example"},5)
+        self.assertEqual(run.budget,1)
+        run.dispatch("Exa","search")
+        run.finish()
+        self.store.now+=120
+        self.assertEqual(public.anonymous()[0].status()["remaining"],0)
+
     def test_driver_connection_contract(self):
         from types import SimpleNamespace
         def connect(**params):
@@ -239,6 +301,22 @@ class Cases(unittest.IsolatedAsyncioTestCase):
                     host=host,origin=b"https://"+host))[0],403)
             configured.assert_not_called()
 
+    async def test_expired_window_keeps_hosted_rules(self):
+        from offercheck.hosted import create
+        host=b"pilot.onrender.com"
+        with patch("offercheck.hosted.os") as runtime, patch("offercheck.mcp.configured") as configured:
+            runtime.environ=dict(RENDER_EXTERNAL_HOSTNAME=host.decode(),HOSTED_RESEARCH="on",
+                                 FREE_ONLY_CONFIRMED="yes",CREDITS_EXPIRE_AT="1")
+            app=create()
+            state=json.loads((await request("/health",app=app,host=host))[2])
+            self.assertEqual(state["availability"],"expired")
+            self.assertFalse(state["pilot"] or state["live_available"])
+            for mode,expected in (("local",200),("live",403)):
+                reply=await request("/investigate",dict(SAMPLE,mode=mode),app=app,host=host,
+                                    origin=b"https://"+host)
+                self.assertEqual(reply[0],expected)
+            configured.assert_not_called()
+
     async def test_factory_billing_gate(self):
         from offercheck.hosted import create
         host=b"pilot.onrender.com"
@@ -251,8 +329,11 @@ class Cases(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(info["pilot"])
             runtime.environ.update(FREE_ONLY_CONFIRMED="yes",VISITOR_SIGNING_KEY=self.pilot.key.hex(),
                 CASE_EXECUTIONS="5",GLOBAL_EXECUTIONS="10",INVITE_EXECUTIONS="6",PILOT_DATABASE_HOST="fixture",PILOT_DATABASE_PASSWORD=secrets.token_hex(16),
-                CREDITS_EXPIRE_AT=str(int(time.time())+600))
+                CREDITS_EXPIRE_AT=str(int(time.time())+600),INVITE_DIGESTS=self.pilot.invites[0])
             configured.return_value=True
+            for bad in ({"INVITE_DIGESTS":""},{"PILOT_STAGE":"limited"},
+                        {"PILOT_STAGE":"unknown"},{"CASE_EXECUTIONS":"6"}):
+                self.assertIsNone(configure({**runtime.environ,**bad}))
             with patch("offercheck.pilot.postgres",return_value=self.store.connect):
                 app=create()
             info=json.loads((await request("/health",app=app,host=host))[2])

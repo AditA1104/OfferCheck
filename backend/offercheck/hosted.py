@@ -2,6 +2,7 @@
 import os
 import re
 import sqlite3
+import time
 
 from .api import create_app
 from .pilot import configure
@@ -26,6 +27,9 @@ def create():
         pilot=None
     elif os.environ.get("HOSTED_RESEARCH")=="on":
         reason="billing" if os.environ.get("FREE_ONLY_CONFIRMED")!="yes" else "setup"
+        cutoff=os.environ.get("CREDITS_EXPIRE_AT","")
+        if reason=="setup" and re.fullmatch(r"[0-9]{1,12}",cutoff) and int(cutoff)<=time.time():
+            reason="expired"
     return create_app(hosted_host=host,pilot=pilot,limits=Limits(concurrency=3),
                       pilot_reason="access" if pilot else reason)
 

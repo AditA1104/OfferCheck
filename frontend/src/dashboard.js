@@ -614,7 +614,7 @@ function init() {
   function select() {
     mode=liveAvailable && !(hosted && $('rulesOnly').checked)?'live':'local';
     $('rulesChoice').hidden=!hosted || !ready || !liveAvailable;
-    $('invitation').hidden=!ready || !pilot || !invitations || access==='invitation';
+    $('invitation').hidden=!ready || !pilot || !invitations || access==='invitation' || availability==='spent';
     if(ready) $('connection').textContent=connectionLabel();
     if(!ready) {
       $('modeNote').textContent=checking?'Checking available services…':'Connect to the server to analyze text.';
@@ -623,10 +623,14 @@ function init() {
     }
     if(hosted) {
       const reason=({...ledgerErrors,rate:'Rate limit reached. Refresh status in a minute.',
-        paused:'Research paused.',budget:'Research allowance used.',reserved:'Capacity reserved.',
+        refresh:'Refresh status before any new research.', paused:'Research paused.',budget:'Research allowance used.',reserved:'Capacity reserved.',
         cookie:'First-party cookie unavailable. Trial access could not be confirmed.',
         access_denied:'The site blocked the access check. Verify the service address.',
-        database_checked:'Database connected. Research is switched off.',
+        database_checked:'Database checked at startup. Research is switched off.',
+        expired:'The research window has ended.',
+        ledger_persistence:'Usage database unavailable. You can still analyze redacted text.',
+        invite_required:'An invitation is required for research.',
+        spent:'The single investigation has been used. Do not resubmit.',
         billing:'Free-only billing has not been confirmed.',setup:'Research configuration unavailable.',
         configuration:'Live research disabled.'})[availability] || 'Research unavailable.';
       $('modeNote').textContent=mode==='live'?
@@ -1047,8 +1051,8 @@ function init() {
         if(hosted && ready) $('rulesOnly').checked=true;
         return notice('Unable to prepare a public preview. No investigation started. You can use rules only.');
       }
-      if(hosted && mode==='live' && !rejected) {
-        liveAvailable=false; availability='paused'; showCapacity(null);
+      if(hosted && mode==='live' && liveAvailable) {
+        liveAvailable=false; availability='refresh'; showCapacity(null);
       }
       finishSteps(false); $('phase').textContent='Interrupted';
       $('summary').replaceChildren(node('h2','No final assessment'));

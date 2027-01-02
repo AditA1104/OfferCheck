@@ -504,6 +504,15 @@ el('inviteCode').value='fixture';
 await el('redeem').onclick();
 assert.equal(el('inviteCode').value,'');
 assert.match(el('modeNote').textContent,/Invitation access/);
+const previousFetch=globalThis.fetch;
+globalThis.fetch=async(path,options)=>path==='/access'?
+  {ok:true,json:async()=>({invitations:true,execution_limit:5,
+    usage:{access:'invitation',remaining:0,availability:'spent'}})}:previousFetch(path,options);
+await el('reconnect').onclick();
+assert.equal(el('invitation').hidden,true);
+assert.equal(el('cta').textContent,'Analyze text');
+assert.match(el('modeNote').textContent,/Do not resubmit/);
+globalThis.fetch=previousFetch;
 databaseDown=true;
 await el('reconnect').onclick();
 assert.equal(el('start').disabled,false);

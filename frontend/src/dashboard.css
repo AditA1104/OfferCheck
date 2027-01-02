@@ -320,3 +320,15 @@ progress::-moz-progress-bar{background:var(--bar)}
   #results .panel{min-width:0}
   #results.running #activity{max-height:48vh;overflow:auto}
 }
+
+/* Keep access controls usable with long status text and narrow viewports. */
+#service,#inviteStatus,#capacity{flex-wrap:wrap;overflow-wrap:anywhere;min-width:0}
+#inviteCode{box-sizing:border-box;width:100%;min-width:0;padding:12px;font-size:16px}
+#invitation summary:focus-visible,#redeem:focus-visible,#inviteCode:focus-visible{
+  outline:3px solid var(--teal);outline-offset:3px
+}
+@media(max-width:560px){
+  #invitation summary{min-height:44px;box-sizing:border-box;padding-block:12px}
+  #redeem{width:100%;min-height:44px}
+  #rulesChoice{line-height:1.6;padding-block:10px}
+}
